@@ -8,14 +8,14 @@ import { VetDashboard } from './pages/VetDashboard';
 import { AdminDashboard } from './pages/AdminDashboard';
 import { RecepcionDashboard } from './pages/RecepcionDashboard';
 import ClienteDashboard from './pages/ClienteDashboard';
-import { cerrarSesion, obtenerSesion } from './services/backendApi';
+// import { cerrarSesion, obtenerSesion } from './services/auth.services';
 
 function RutaProtegida({ roles, children }) {
-  const usuario = obtenerSesion();
+ // const usuario = obtenerSesion();
   const token = localStorage.getItem('token');
 
   if (!usuario || !token) {
-    cerrarSesion();
+   // cerrarSesion();
     return <Navigate to="/login" replace />;
   }
 

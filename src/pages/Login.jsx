@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Container, Card, Form, Button, Row, Col, Navbar, Nav } from 'react-bootstrap';
 import { useNavigate } from 'react-router-dom';
-import { backendRequest, guardarSesion } from '../services/backendApi';
+import { authApi } from '../services/auth.services';
 
 export const Login = () => {
   const navigate = useNavigate();
@@ -21,19 +21,15 @@ export const Login = () => {
     }
 
     try {
-      const respuesta = await backendRequest('/auth/login', {
-        method: 'POST',
-        authenticated: false,
-        body: { correo: emailLimpio, password: passLimpio }
-      });
-      const usuarioAutenticado = guardarSesion(respuesta);
-      const rutasPorRol = {
-        admin: '/admin',
-        cliente: '/cliente',
-        recepcionista: '/recepcion',
-        veterinario: '/veterinario'
-      };
-      navigate(rutasPorRol[usuarioAutenticado.rol]);
+      // const respuesta = await authApi.login({ correo: emailLimpio, password: passLimpio });
+      // const usuarioAutenticado = guardarSesion(respuesta.data);
+      // const rutasPorRol = {
+      //   admin: '/admin',
+      //   cliente: '/cliente',
+      //   recepcionista: '/recepcion',
+      //   veterinario: '/veterinario'
+      // };
+      // navigate(rutasPorRol[usuarioAutenticado.rol]);
     } catch (error) {
       alert(error.message || 'No se pudo iniciar sesión.');
     }

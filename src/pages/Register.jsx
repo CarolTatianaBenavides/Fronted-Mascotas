@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { Container, Card, Form, Button, Row, Col, Navbar, Nav } from 'react-bootstrap';
 import { useNavigate } from 'react-router-dom';
 import Swal from 'sweetalert2'; // 👈 Importamos SweetAlert2
-import { backendRequest, guardarSesion } from '../services/backendApi';
+import { authApi} from '../services/auth.services';
+import { mascotasApi } from '../services/mascotas.services';
 
 export const Register = () => {
     const navigate = useNavigate();
@@ -19,9 +20,9 @@ export const Register = () => {
         tipoMascota: 'PERRO'
     });
 
-    const manejarRegistro = async (e) => {
+    const registrarUsuario = async (e) => {
         e.preventDefault();
-        
+
         // 1. Limpiamos espacios en blanco
         const passLimpio = formRegistro.contrasena.trim();
         const confirmPassLimpio = formRegistro.confirmarContrasena.trim();
@@ -49,28 +50,21 @@ export const Register = () => {
                 password: passLimpio
             };
 
-            await backendRequest('/auth/register', {
-                method: 'POST',
-                authenticated: false,
-                body: datosUsuario
-            });
+            await authApi.register(datosUsuario);
             cuentaCreada = true;
 
-            const respuestaLogin = await backendRequest('/auth/login', {
-                method: 'POST',
-                authenticated: false,
-                body: { correo: datosUsuario.correo, password: passLimpio }
+            const respuestaLogin = await authApi.login({
+                correo: datosUsuario.correo,
+                password: passLimpio
             });
-            guardarSesion(respuestaLogin);
+            authApi.register(respuestaLogin.data);
+          
 
             if (formRegistro.nombreMascota.trim()) {
                 try {
-                    await backendRequest('/mascotas', {
-                    method: 'POST',
-                    body: {
+                    await mascotasApi.create({
                         nombre: formRegistro.nombreMascota.trim(),
                         especie: formRegistro.tipoMascota
-                    }
                     });
                 } catch (error) {
                     await Swal.fire({
@@ -161,7 +155,7 @@ export const Register = () => {
                                 </small>
                             </div>
 
-                            <Form onSubmit={manejarRegistro}>
+                            <Form onSubmit={registrarUsuario}>
 
                                 {/* DATOS PERSONALES */}
                                 <h6 className="fw-bold text-primary mb-3">👤 Datos del Tutor / Propietario</h6>
@@ -265,39 +259,7 @@ export const Register = () => {
                                     </Col>
                                 </Row>
 
-                                {/* DATOS DE LA MASCOTA */}
-                                <h6 className="fw-bold text-primary mb-3">🐾 Datos de tu Primera Mascota</h6>
-
-                                <Row className="g-2 mb-4">
-                                    <Col md={7}>
-                                        <Form.Group>
-                                            <Form.Label className="small fw-bold text-dark">Nombre de la Mascota *</Form.Label>
-                                            <Form.Control
-                                                type="text"
-                                                required
-                                                placeholder="Ej. Kyra / Milo"
-                                                className="rounded-pill bg-light border-0 py-2 px-3 small"
-                                                value={formRegistro.nombreMascota}
-                                                onChange={(e) => setFormRegistro({ ...formRegistro, nombreMascota: e.target.value })}
-                                            />
-                                        </Form.Group>
-                                    </Col>
-                                    <Col md={5}>
-                                        <Form.Group>
-                                            <Form.Label className="small fw-bold text-dark">Especie *</Form.Label>
-                                            <Form.Select
-                                                className="rounded-pill bg-light border-0 py-2 px-3 small"
-                                                value={formRegistro.tipoMascota}
-                                                onChange={(e) => setFormRegistro({ ...formRegistro, tipoMascota: e.target.value })}
-                                            >
-                                                <option value="PERRO">Perro 🐶</option>
-                                                <option value="GATO">Gato 🐱</option>
-                                                <option value="OTRO">Otro 🐾</option>
-                                            </Form.Select>
-                                        </Form.Group>
-                                    </Col>
-                                </Row>
-
+                               
                                 <Button
                                     type="submit"
                                     variant="primary"

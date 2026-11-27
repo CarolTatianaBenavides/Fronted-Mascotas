@@ -1,90 +1,83 @@
+import axios from "axios";
 
-const API_URL = "http://localhost:3001";
 
-// Identificación del cliente y veterinario
-// IMPORTANTE: cambia estos nombres según los datos de tu db.json.
+
+const configuredApiUrl = import.meta.env.VITE_API_URL ?? "http://localhost:3000";
+export const API_BASE_URL = configuredApiUrl
+  .replace(/\/api\/?$/, "")
+  .replace(/\/$/, "");
+
+export const TOKEN_STORAGE_KEY = "token";
+
+export const apiClient = axios.create({
+  baseURL: `${API_BASE_URL}/api`,
+  timeout: 30000,
+  headers: {
+    "Content-Type": "application/json",
+  },
+});
+
+apiClient.interceptors.request.use((config) => {
+  const token = localStorage.getItem(TOKEN_STORAGE_KEY);
+  if (token) {
+    config.headers.set("X-Token", token);
+  }
+  return config;
+});
+
+apiClient.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    const data = error.response?.data;
+    const details = data?.errors && Object.values(data.errors).join("; ");
+    const message = data?.message || data?.msg || details;
+    if (message) error.message = message;
+    return Promise.reject(error);
+  }
+);
+
+export function getImageUrl(path) {
+  if (!path) return "";
+  if (path.startsWith("http://") || path.startsWith("https://")) return path;
+  const normalized = path.startsWith("/") ? path : `/${path}`;
+  return `${API_BASE_URL}${normalized}`;
+}
+
+
+
+
+const mock = { baseURL: "http://localhost:3001" };
+
+// Cambia estos nombres según los datos de tu db.json
 export const CLIENTE_ACTUAL = "Juan Pérez";
 export const VETERINARIO = "Dr. Alejandro";
 
-// Función para consultar registros
-const get = async (tabla, filtros = "") => {
-  const respuesta = await fetch(`${API_URL}/${tabla}${filtros}`);
+const get = async (tabla, filtros = "") =>
+  (await apiClient.get(`/${tabla}${filtros}`, mock)).data;
 
-  if (!respuesta.ok) {
-    throw new Error(`Error consultando ${tabla}`);
-  }
+const post = async (tabla, datos) =>
+  (await apiClient.post(`/${tabla}`, datos, mock)).data;
 
-  return respuesta.json();
-};
+const patch = async (tabla, id, datos) =>
+  (await apiClient.patch(`/${tabla}/${id}`, datos, mock)).data;
 
-// Función para crear registros
-const post = async (tabla, datos) => {
-  const respuesta = await fetch(`${API_URL}/${tabla}`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify(datos)
-  });
-
-  if (!respuesta.ok) {
-    throw new Error(`Error guardando en ${tabla}`);
-  }
-
-  return respuesta.json();
-};
-
-// Función para actualizar registros
-const patch = async (tabla, id, datos) => {
-  const respuesta = await fetch(`${API_URL}/${tabla}/${id}`, {
-    method: "PATCH",
-    headers: {
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify(datos)
-  });
-
-  if (!respuesta.ok) {
-    throw new Error(`Error actualizando ${tabla}`);
-  }
-
-  return respuesta.json();
-};
-
-// Función para eliminar registros
 const remove = async (tabla, id) => {
-  const respuesta = await fetch(`${API_URL}/${tabla}/${id}`, {
-    method: "DELETE"
-  });
-
-  if (!respuesta.ok) {
-    throw new Error(`Error eliminando de ${tabla}`);
-  }
-
+  await apiClient.delete(`/${tabla}/${id}`, mock);
   return true;
 };
 
-// Objeto API utilizado por los diferentes paneles
-export const api = {
-  get,
-  post,
-  patch,
-  delete: remove
-};
+export const api = { get, post, patch, delete: remove };
 
-// Registrar notificaciones
-export const notificar = async (destinatario, mensaje, tipo = "info") => {
-  return post("notificaciones", {
+export const notificar = (destinatario, mensaje, tipo = "info") =>
+  post("notificaciones", {
     id: Date.now(),
     destinatario,
     mensaje,
     tipo,
     fecha: new Date().toISOString(),
-    leida: false
+    leida: false,
   });
-};
 
-// También dejamos disponibles las funciones individuales
 export const obtenerDatos = get;
 export const crearRegistro = post;
 export const actualizarRegistro = patch;

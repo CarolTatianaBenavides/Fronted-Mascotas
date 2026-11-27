@@ -2,7 +2,11 @@ import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useLocation } from "react-router-dom";
 import { Form, Badge, Card } from "react-bootstrap";
 import Swal from "sweetalert2";
-import { backendRequest } from "../services/backendApi";
+import { citasApi } from "../services/citas.services";
+import { empleadosApi } from "../services/empleados.services";
+import { mascotasApi } from "../services/mascotas.services";
+import { sedesApi } from "../services/sedes.services";
+import { serviciosApi } from "../services/servicios.services";
 
 /* =====================================================================
    CONFIGURACIÓN Y RUTAS
@@ -285,16 +289,21 @@ export default function ClienteDashboard() {
         if (!respuesta.ok) throw new Error(`No se pudo consultar ${recurso}`);
         return respuesta.json();
       };
-      const [mascotasRespuesta, citasRespuesta, sedesRespuesta, serviciosRespuesta, veterinariosRespuesta, t, h, p] = await Promise.all([
-        backendRequest("/mascotas?pagina=1&limite=100&activa=true"),
-        backendRequest("/citas?pagina=1&limite=100"),
-        backendRequest("/sedes?pagina=1&limite=100&activa=true", { authenticated: false }),
-        backendRequest("/servicios?pagina=1&limite=100&estado=activo", { authenticated: false }),
-        backendRequest("/empleados/veterinarios/activos"),
+      const [mascotasResponse, citasResponse, sedesResponse, serviciosResponse, veterinariosResponse, t, h, p] = await Promise.all([
+        mascotasApi.list({ pagina: 1, limite: 100, activa: true }),
+        citasApi.list({ pagina: 1, limite: 100 }),
+        sedesApi.list({ pagina: 1, limite: 100, activa: true }),
+        serviciosApi.list({ pagina: 1, limite: 100, estado: "activo" }),
+        empleadosApi.listActiveVeterinarians(),
         getMock("tratamientos").catch(() => []),
         getMock("consultas").catch(() => []),
         getMock("pqrs").catch(() => [])
       ]);
+      const mascotasRespuesta = mascotasResponse.data;
+      const citasRespuesta = citasResponse.data;
+      const sedesRespuesta = sedesResponse.data;
+      const serviciosRespuesta = serviciosResponse.data;
+      const veterinariosRespuesta = veterinariosResponse.data;
       const propias = (mascotasRespuesta.data?.mascotas || []).map(mapearMascota);
       const citasBackend = (citasRespuesta.data?.citas || []).map(mapearCita);
       const serviciosBackend = serviciosRespuesta.data?.servicios || [];
@@ -404,9 +413,9 @@ export default function ClienteDashboard() {
     };
     try {
       if (mascotaEditando) {
-        await backendRequest(`/mascotas/${mascotaEditando}`, { method: "PATCH", body: payload });
+        await mascotasApi.update(mascotaEditando, payload);
       } else {
-        await backendRequest("/mascotas", { method: "POST", body: payload });
+        await mascotasApi.create(payload);
       }
       setModalMascota(false);
       mostrarNotificacion('success', 'Mascota guardada exitosamente.');
@@ -436,16 +445,13 @@ export default function ClienteDashboard() {
     setGuardandoCita(true);
 
     try {
-      await backendRequest("/citas", {
-        method: "POST",
-        body: {
+      await citasApi.create({
           mascota: formCita.mascotaId,
           empleado: formCita.veterinarioId,
           sede: formCita.sedeId,
           servicio: formCita.servicioId,
           fechaInicio: fechaInicioLocal.toISOString(),
           ...(formCita.observaciones.trim() ? { observaciones: formCita.observaciones.trim() } : {})
-        }
       });
       await Swal.fire({ title: "¡Cita registrada!", text: "La cita quedó programada en el sistema.", icon: "success", confirmButtonText: "Aceptar", confirmButtonColor: "#198754" });
       setFormCita({ mascotaId: "", servicioId: "", sedeId: "", veterinarioId: "", fecha: "", hora: "", observaciones: "" });
@@ -461,10 +467,7 @@ export default function ClienteDashboard() {
     const confirmacion = await Swal.fire({ title: "¿Deseas cancelar esta cita?", text: `La cita del ${cita.fecha} a las ${cita.hora} será cancelada.`, icon: "warning", showCancelButton: true, confirmButtonText: "Sí, cancelar cita", cancelButtonText: "Conservar cita", confirmButtonColor: "#dc3545", cancelButtonColor: "#6c757d", reverseButtons: true });
     if (!confirmacion.isConfirmed) return;
     try {
-      await backendRequest(`/citas/${cita.id}/cancelar`, {
-        method: "PATCH",
-        body: { motivoCancelacion: "Cancelada por el cliente desde el portal" }
-      });
+      await citasApi.cancel(cita.id, "Cancelada por el cliente desde el portal");
       await Swal.fire({ title: "¡Cita cancelada!", icon: "success", confirmButtonColor: "#198754" });
       await cargarDatos();
     } catch (error) {
