@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Row, Col, Card, Table, Button, Badge, Form, Modal, InputGroup } from 'react-bootstrap';
 import { useNavigate } from 'react-router-dom';
+import { SedesSection } from './SedesSection';
 
 export const AdminDashboard = () => {
   const navigate = useNavigate();
@@ -153,6 +154,7 @@ export const AdminDashboard = () => {
               { key: 'disponibilidad', label: 'Disponibilidad', icon: '⚙️' },
               { key: 'usuarios', label: 'Gestión de usuarios', icon: '👥' },
               { key: 'inventario', label: 'Gestión Inventario', icon: '📦' },
+              { key: 'sedes', label: 'Sedes', icon: '📍' },
               { key: 'pqrs', label: 'PQRS', icon: '❗' }
             ].map((item) => (
               <div key={item.key} className="border-bottom border-primary border-opacity-10 py-1">
@@ -320,6 +322,7 @@ export const AdminDashboard = () => {
                 {seccionActiva === 'disponibilidad' && 'Administración de horarios de atención y turnos del personal.'}
                 {seccionActiva === 'usuarios' && 'Gestión de accesos, roles y usuarios registrados en la plataforma.'}
                 {seccionActiva === 'inventario' && 'Control completo de stock, precios e insumos médicos.'}
+                {seccionActiva === 'sedes' && 'Administración de las sedes y sus datos de contacto.'}
                 {seccionActiva === 'pqrs' && 'Gestión de peticiones, quejas, reclamos y sugerencias de clientes.'}
               </p>
             </div>
@@ -634,6 +637,8 @@ export const AdminDashboard = () => {
             </Table>
           </Card>
         )}
+
+        {seccionActiva === 'sedes' && <SedesSection />}
 
       </div>
 

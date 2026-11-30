@@ -10,6 +10,7 @@ import { VetDashboard } from './pages/VetDashboard';
 import { AdminDashboard } from './pages/AdminDashboard';
 import { RecepcionDashboard } from './pages/RecepcionDashboard';
 import ClienteDashboard from './pages/ClienteDashboard';
+
 import { startTokenRenewal } from './services/api.js';
 
 const normalizarRol = (rol) => {
@@ -42,10 +43,26 @@ function RutaProtegida({ roles, children }) {
   const token = localStorage.getItem('token');
 
   if (!usuario || !token) {
+
     return <Navigate to="/login" replace />;
   }
 
-  if (roles && !roles.includes(usuario.rol)) {
+  if (!usuario || !token) {
+    return <Navigate to="/login" replace />;
+  }
+
+  const rolUsuario = String(usuario.rol || usuario.role || '').trim().toUpperCase();
+  const rolesNormalizados = {
+    ADMIN: 'admin',
+    ADMINISTRADOR: 'admin',
+    CLIENTE: 'cliente',
+    CUSTOMER: 'cliente',
+    RECEPCIONISTA: 'recepcionista',
+    VETERINARIO: 'veterinario',
+  };
+  const rol = rolesNormalizados[rolUsuario];
+
+  if (roles && !roles.includes(rol)) {
     const rutasPorRol = {
       admin: '/admin',
       cliente: '/cliente',

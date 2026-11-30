@@ -1,9 +1,11 @@
 import { useState } from 'react';
 import { Container, Card, Form, Button, Row, Col, Navbar, Nav } from 'react-bootstrap';
 import { useNavigate } from 'react-router-dom';
+
 import Swal from 'sweetalert2';
 import { authApi } from '../services/auth.services.js';
 import { clearAuthSession, startTokenRenewal, TOKEN_STORAGE_KEY } from '../services/api.js';
+
 
 export const Login = () => {
   const navigate = useNavigate();
@@ -62,6 +64,7 @@ export const Login = () => {
     }
 
     try {
+
       const respuesta = await authApi.login({
         correo: emailLimpio,
         password: passLimpio
@@ -97,6 +100,7 @@ export const Login = () => {
       localStorage.setItem('usuario', JSON.stringify(usuarioAutenticado));
       startTokenRenewal(token);
       navigate(rutasPorRol[rol], { replace: true });
+
     } catch (error) {
       alert(error.message || 'No se pudo iniciar sesión.');
     }
