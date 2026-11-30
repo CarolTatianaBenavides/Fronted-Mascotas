@@ -8,18 +8,34 @@ import { VetDashboard } from './pages/VetDashboard';
 import { AdminDashboard } from './pages/AdminDashboard';
 import { RecepcionDashboard } from './pages/RecepcionDashboard';
 import ClienteDashboard from './pages/ClienteDashboard';
-// import { cerrarSesion, obtenerSesion } from './services/auth.services';
+import { TOKEN_STORAGE_KEY } from './services/api';
 
 function RutaProtegida({ roles, children }) {
- // const usuario = obtenerSesion();
-  const token = localStorage.getItem('token');
+  const token = localStorage.getItem(TOKEN_STORAGE_KEY);
+  let usuario;
 
-  if (!usuario || !token) {
-   // cerrarSesion();
+  try {
+    usuario = JSON.parse(localStorage.getItem('usuario') || 'null');
+  } catch {
     return <Navigate to="/login" replace />;
   }
 
-  if (roles && !roles.includes(usuario.rol)) {
+  if (!usuario || !token) {
+    return <Navigate to="/login" replace />;
+  }
+
+  const rolUsuario = String(usuario.rol || usuario.role || '').trim().toUpperCase();
+  const rolesNormalizados = {
+    ADMIN: 'admin',
+    ADMINISTRADOR: 'admin',
+    CLIENTE: 'cliente',
+    CUSTOMER: 'cliente',
+    RECEPCIONISTA: 'recepcionista',
+    VETERINARIO: 'veterinario',
+  };
+  const rol = rolesNormalizados[rolUsuario];
+
+  if (roles && !roles.includes(rol)) {
     const rutasPorRol = {
       admin: '/admin',
       cliente: '/cliente',

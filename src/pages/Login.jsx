@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Container, Card, Form, Button, Row, Col, Navbar, Nav } from 'react-bootstrap';
 import { useNavigate } from 'react-router-dom';
 import { authApi } from '../services/auth.services';
+import { TOKEN_STORAGE_KEY } from '../services/api';
 
 export const Login = () => {
   const navigate = useNavigate();
@@ -21,15 +22,27 @@ export const Login = () => {
     }
 
     try {
-      // const respuesta = await authApi.login({ correo: emailLimpio, password: passLimpio });
-      // const usuarioAutenticado = guardarSesion(respuesta.data);
-      // const rutasPorRol = {
-      //   admin: '/admin',
-      //   cliente: '/cliente',
-      //   recepcionista: '/recepcion',
-      //   veterinario: '/veterinario'
-      // };
-      // navigate(rutasPorRol[usuarioAutenticado.rol]);
+      const respuesta = await authApi.login({ correo: emailLimpio, password: passLimpio });
+      const { token, data: usuarioAutenticado } = respuesta.data;
+      const rol = String(usuarioAutenticado?.rol || usuarioAutenticado?.role || '').trim().toUpperCase();
+      const rutasPorRol = {
+        ADMIN: '/admin',
+        ADMINISTRADOR: '/admin',
+        CLIENTE: '/cliente',
+        CUSTOMER: '/cliente',
+        RECEPCIONISTA: '/recepcion',
+        VETERINARIO: '/veterinario',
+      };
+      const ruta = rutasPorRol[rol];
+
+      if (!token || !usuarioAutenticado || !ruta) {
+        alert('La cuenta no tiene un rol válido para ingresar al sistema.');
+        return;
+      }
+
+      localStorage.setItem(TOKEN_STORAGE_KEY, token);
+      localStorage.setItem('usuario', JSON.stringify(usuarioAutenticado));
+      navigate(ruta, { replace: true });
     } catch (error) {
       alert(error.message || 'No se pudo iniciar sesión.');
     }
