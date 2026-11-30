@@ -1,15 +1,21 @@
 import React, { useState } from 'react';
 import { Container, Row, Col, Card, Button, Navbar, Nav, Modal, Form } from 'react-bootstrap';
 import { useNavigate } from 'react-router-dom';
+import Swal from 'sweetalert2';
 
 export const LandingPage = () => {
   const navigate = useNavigate();
   const [showContacto, setShowContacto] = useState(false);
   const [mensajeContacto, setMensajeContacto] = useState({ nombre: '', correo: '', mensaje: '' });
 
-  const enviarContacto = (e) => {
+  const enviarContacto = async (e) => {
     e.preventDefault();
-    alert('¡Gracias por escribirnos! Nuestro equipo se pondrá en contacto contigo pronto.');
+    await Swal.fire({
+      icon: 'success',
+      title: '¡Gracias por escribirnos!',
+      text: 'Nuestro equipo se pondrá en contacto contigo pronto.',
+      confirmButtonColor: '#0288d1',
+    });
     setShowContacto(false);
     setMensajeContacto({ nombre: '', correo: '', mensaje: '' });
   };

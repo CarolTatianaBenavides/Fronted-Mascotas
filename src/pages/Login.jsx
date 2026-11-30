@@ -3,6 +3,7 @@ import { Container, Card, Form, Button, Row, Col, Navbar, Nav } from 'react-boot
 import { useNavigate } from 'react-router-dom';
 import { authApi } from '../services/auth.services';
 import { TOKEN_STORAGE_KEY } from '../services/api';
+import Swal from 'sweetalert2';
 
 export const Login = () => {
   const navigate = useNavigate();
@@ -17,7 +18,12 @@ export const Login = () => {
     const passLimpio = contrasena.trim();
 
     if (!emailLimpio || !passLimpio) {
-      alert('Por favor complete los campos obligatorios');
+      await Swal.fire({
+        icon: 'warning',
+        title: 'Completa los campos',
+        text: 'Ingresa tu correo y contraseña para continuar.',
+        confirmButtonColor: '#0288d1',
+      });
       return;
     }
 
@@ -36,7 +42,12 @@ export const Login = () => {
       const ruta = rutasPorRol[rol];
 
       if (!token || !usuarioAutenticado || !ruta) {
-        alert('La cuenta no tiene un rol válido para ingresar al sistema.');
+        await Swal.fire({
+          icon: 'warning',
+          title: 'Acceso no disponible',
+          text: 'La cuenta no tiene un rol válido para ingresar al sistema.',
+          confirmButtonColor: '#0288d1',
+        });
         return;
       }
 
@@ -44,7 +55,12 @@ export const Login = () => {
       localStorage.setItem('usuario', JSON.stringify(usuarioAutenticado));
       navigate(ruta, { replace: true });
     } catch (error) {
-      alert(error.message || 'No se pudo iniciar sesión.');
+      await Swal.fire({
+        icon: 'error',
+        title: 'No se pudo iniciar sesión',
+        text: error.message || 'Verifica tus datos e inténtalo de nuevo.',
+        confirmButtonColor: '#dc3545',
+      });
     }
   };
 
@@ -121,7 +137,15 @@ export const Login = () => {
                 </Form.Group>
 
                 <div className="text-end mb-4">
-                  <a href="#olvido" className="small text-primary text-decoration-none fw-semibold" onClick={(e) => { e.preventDefault(); alert('Se ha enviado un enlace de recuperación a su correo.'); }}>
+                  <a href="#olvido" className="small text-primary text-decoration-none fw-semibold" onClick={(e) => {
+                    e.preventDefault();
+                    Swal.fire({
+                      icon: 'info',
+                      title: 'Recuperación de contraseña',
+                      text: 'Se ha enviado un enlace de recuperación a su correo.',
+                      confirmButtonColor: '#0288d1',
+                    });
+                  }}>
                     ¿Olvidó su contraseña?
                   </a>
                 </div>
