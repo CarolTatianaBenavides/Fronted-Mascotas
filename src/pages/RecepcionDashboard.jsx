@@ -2,8 +2,9 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { Row, Col, Card, Table, Button, Badge, Form, Modal } from 'react-bootstrap';
 import { useNavigate } from 'react-router-dom';
 import Swal from 'sweetalert2';
+import { clearAuthSession, MOCK_API_URL } from '../services/api.js';
 
-const API_URL = 'http://localhost:3001';
+const API_URL = MOCK_API_URL;
 
 /* ===================== API HELPERS ===================== */
 const api = {
@@ -334,7 +335,10 @@ export const RecepcionDashboard = () => {
       showCancelButton: true, confirmButtonColor: '#ef4444', cancelButtonColor: '#94a3b8',
       confirmButtonText: 'Sí, salir', cancelButtonText: 'Cancelar'
     }).then((result) => {
-      if (result.isConfirmed) navigate('/login');
+      if (result.isConfirmed) {
+        clearAuthSession();
+        navigate('/login');
+      }
     });
   };
 

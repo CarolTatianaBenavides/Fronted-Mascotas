@@ -7,11 +7,12 @@ import { empleadosApi } from "../services/empleados.services";
 import { mascotasApi } from "../services/mascotas.services";
 import { sedesApi } from "../services/sedes.services";
 import { serviciosApi } from "../services/servicios.services";
+import { clearAuthSession, MOCK_API_URL } from "../services/api.js";
 
 /* =====================================================================
    CONFIGURACIÓN Y RUTAS
    ===================================================================== */
-const MOCK_API = "http://localhost:3001";
+const MOCK_API = MOCK_API_URL;
 const LOGO = "/public/logo.jpeg";
 const DOG_BANNER_IMG = "/Barra.jpeg";
 
@@ -379,6 +380,7 @@ export default function ClienteDashboard() {
         ["token", "usuario", "user", "currentUser", "usuarioActual", "auth", "sesion"].forEach((k) => {
           localStorage.removeItem(k); sessionStorage.removeItem(k);
         });
+        clearAuthSession();
         navigate(RUTAS.login);
       }
     });

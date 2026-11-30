@@ -2,9 +2,10 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { Row, Col, Card, Table, Button, Badge, Form, Modal, ProgressBar, Alert } from 'react-bootstrap';
 import { useNavigate } from 'react-router-dom';
 import Swal from 'sweetalert2';
+import { clearAuthSession, MOCK_API_URL } from '../services/api.js';
 
 /* ===================== CONEXIÓN JSON SERVER ===================== */
-const API_URL = 'http://localhost:3001';
+const API_URL = MOCK_API_URL;
 
 const normCitas = (l) => (l || []).map((c) => ({ ...c, mascotaId: String(c.mascotaId) }));
 const normMascotas = (l) => (l || []).map((m) => ({ ...m, id: String(m.id) }));
@@ -376,7 +377,7 @@ export const VetDashboard = () => {
       customClass: { popup: 'rounded-4' }
     }).then((result) => {
       if (result.isConfirmed) {
-        localStorage.removeItem('usuario');
+        clearAuthSession();
         navigate('/login');
       }
     });
