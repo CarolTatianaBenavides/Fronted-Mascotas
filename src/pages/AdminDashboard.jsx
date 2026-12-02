@@ -1,7 +1,10 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { Row, Col, Card, Table, Button, Badge, Form, Modal, InputGroup } from 'react-bootstrap';
 import { useNavigate } from 'react-router-dom';
 import { SedesSection } from './SedesSection';
+import './AdminDashboard.css';
+import Swal from 'sweetalert2';
+import { clearAuthSession } from '../services/api';
 
 export const AdminDashboard = () => {
   const navigate = useNavigate();
@@ -9,6 +12,28 @@ export const AdminDashboard = () => {
   // Vite: construye las rutas respetando la configuración base del proyecto.
   const publicAsset = (nombre) => `${import.meta.env.BASE_URL}${nombre}`;
   const [seccionActiva, setSeccionActiva] = useState('dashboard');
+  const [usuarioActual] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem('usuario') || '{}') || {};
+    } catch {
+      return {};
+    }
+  });
+  const nombreAdministrador = [
+    usuarioActual.nombres,
+    usuarioActual.apellidos,
+  ].filter(Boolean).join(' ').trim()
+    || usuarioActual.name
+    || usuarioActual.nombre
+    || usuarioActual.correo
+    || usuarioActual.email
+    || 'Administrador';
+  const inicialesAdministrador = nombreAdministrador
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((parte) => parte[0])
+    .join('')
+    .toUpperCase();
 
   // --- CALENDARIO FUNCIONAL ---
   const [mesCalendario, setMesCalendario] = useState(() => {
@@ -108,10 +133,48 @@ export const AdminDashboard = () => {
     setShowModalProducto(false);
   };
 
-  const eliminarProducto = (id) => {
-    if (window.confirm('¿Confirma que desea eliminar este producto del inventario?')) {
-      setProductos(productos.filter(p => p.id !== id));
-    }
+  const eliminarProducto = async (id) => {
+    const confirmacion = await Swal.fire({
+      title: '¿Eliminar producto?',
+      text: 'Esta acción quitará el producto del inventario.',
+      icon: 'warning',
+      showCancelButton: true,
+      confirmButtonText: 'Sí, eliminar',
+      cancelButtonText: 'Cancelar',
+      confirmButtonColor: '#dc3545',
+      cancelButtonColor: '#6c757d',
+      reverseButtons: true,
+    });
+
+    if (!confirmacion.isConfirmed) return;
+
+    setProductos(productos.filter((producto) => producto.id !== id));
+    await Swal.fire({
+      title: 'Producto eliminado',
+      icon: 'success',
+      confirmButtonColor: '#2874c8',
+      timer: 1300,
+      showConfirmButton: false,
+    });
+  };
+
+  const confirmarCerrarSesion = async () => {
+    const confirmacion = await Swal.fire({
+      title: '¿Cerrar sesión?',
+      text: '¿Estás seguro de que deseas salir del sistema?',
+      icon: 'question',
+      showCancelButton: true,
+      confirmButtonText: 'Sí, salir',
+      cancelButtonText: 'Cancelar',
+      confirmButtonColor: '#dc3545',
+      cancelButtonColor: '#6c757d',
+      reverseButtons: true,
+    });
+
+    if (!confirmacion.isConfirmed) return;
+
+    clearAuthSession();
+    navigate('/', { replace: true });
   };
 
   const productosFiltrados = productos.filter(p =>
@@ -126,27 +189,26 @@ export const AdminDashboard = () => {
   );
 
   return (
-    <div className="d-flex min-vh-100" style={{ backgroundColor: '#dce8f7', fontFamily: "'Poppins', sans-serif" }}>
+    <div className="admin-dashboard-page d-flex min-vh-100">
       
       {/* 1. BARRA LATERAL (SIDEBAR ANCHO CON DIVISORES) */}
       <div
-        className="p-3 d-flex flex-column justify-content-between"
-        style={{ width: '290px', minWidth: '290px', backgroundColor: '#eef4fc', borderRight: '1.5px solid #b2ccf0' }}
+        className="admin-sidebar p-3 d-flex flex-column justify-content-between"
       >
         <div>
           {/* LOGO SUPERIOR */}
-          <div className="text-center mb-3 pb-2 border-bottom border-primary border-opacity-25">
+          <div className="admin-brand text-center mb-3 pb-3 border-bottom">
             <img
               src={publicAsset('Logo.jpeg')}
               alt="Zoolomascotas MX Logo"
-              style={{ maxHeight: '110px', width: 'auto', maxWidth: '100%', objectFit: 'contain', cursor: 'pointer' }}
+              className="admin-brand-logo"
               onClick={() => setSeccionActiva('dashboard')}
               onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.style.display = 'none'; }}
             />
           </div>
 
           {/* MENÚ CON LÍNEAS DIVISORAS */}
-          <div className="d-flex flex-column">
+          <div className="admin-nav-menu d-flex flex-column">
             {[
               { key: 'dashboard', label: 'Dashboard', icon: '🐾' },
               { key: 'agenda', label: 'Mi agenda', icon: '📅' },
@@ -160,7 +222,7 @@ export const AdminDashboard = () => {
               <div key={item.key} className="border-bottom border-primary border-opacity-10 py-1">
                 <Button
                   variant="transparent"
-                  className={`w-100 text-start rounded-3 py-2 px-3 fw-bold small d-flex align-items-center gap-3 border-0 ${
+                  className={`admin-nav-button w-100 text-start rounded-3 py-2 px-3 fw-bold small d-flex align-items-center gap-3 border-0 ${
                     seccionActiva === item.key ? 'bg-white text-primary shadow-sm' : 'text-secondary'
                   }`}
                   onClick={() => setSeccionActiva(item.key)}
@@ -175,8 +237,8 @@ export const AdminDashboard = () => {
             <div className="pt-2">
               <Button
                 variant="transparent"
-                className="w-100 text-start rounded-3 py-2 px-3 fw-bold small text-danger d-flex align-items-center gap-3 border-0"
-                onClick={() => navigate('/')}
+                className="admin-nav-button admin-logout w-100 text-start rounded-3 py-2 px-3 fw-bold small d-flex align-items-center gap-3 border-0"
+                onClick={confirmarCerrarSesion}
               >
                 <span>🚪</span>
                 <span>Cerrar Sesión</span>
@@ -186,7 +248,7 @@ export const AdminDashboard = () => {
         </div>
 
         {/* CALENDARIO FUNCIONAL */}
-        <Card className="border-0 shadow-sm rounded-4 p-3 bg-white text-center mt-3">
+        <Card className="admin-calendar border-0 shadow-sm rounded-4 p-3 bg-white text-center mt-3">
           <div className="d-flex justify-content-between align-items-center mb-2">
             <Button
               variant="light"
@@ -274,46 +336,38 @@ export const AdminDashboard = () => {
       </div>
 
       {/* 2. ÁREA DE CONTENIDO */}
-      <div className="flex-grow-1 p-4" style={{ overflowY: 'auto' }}>
+      <div className="admin-main flex-grow-1 p-4">
         
         {/* ENCABEZADO CON DR. ALEJANDRO */}
-        <div className="d-flex justify-content-between align-items-center mb-4">
+        <div className="admin-topbar d-flex justify-content-between align-items-center mb-4">
           <div>
             <h3 className="fw-bold mb-0" style={{ color: '#102a56' }}>Zoolomascotas MX</h3>
-            <small className="text-muted" style={{ fontSize: '11px' }}>https://zoolomascotasmx.com.co/home</small>
           </div>
 
-          <div className="d-flex align-items-center gap-3 bg-white px-3 py-2 rounded-4 shadow-sm">
+          <div className="admin-profile d-flex align-items-center gap-3 bg-white px-3 py-2 rounded-4 shadow-sm">
             <div className="text-end">
-              <strong className="d-block text-dark small">Dr. Alejandro</strong>
-              <small className="text-muted d-block" style={{ fontSize: '11px' }}>Administrador General</small>
-              <Badge bg="success" className="rounded-pill" style={{ fontSize: '10px' }}>Disponible</Badge>
+              <strong className="d-block text-dark small">{nombreAdministrador}</strong>
+              <small className="text-muted d-block" style={{ fontSize: '11px' }}>Administrador</small>
             </div>
-            <img
-              src={publicAsset('Dr.Alejandro.png')}
-              alt="Dr. Alejandro"
-              className="rounded-circle border"
-              style={{ width: '45px', height: '45px', objectFit: 'cover' }}
-              onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.src = publicAsset('Logo.jpeg'); }}
-            />
+            <div className="admin-avatar" aria-label={`Perfil de ${nombreAdministrador}`}>
+              {inicialesAdministrador}
+            </div>
           </div>
         </div>
 
-        {/* BANNER PRINCIPAL CON BARRA Y PERRITO */}
-        <Card className="border-0 shadow-sm rounded-4 mb-4 overflow-hidden position-relative bg-white">
-          <div
-            className="p-4 p-md-5 d-flex justify-content-between align-items-center position-relative"
-            style={{
-              backgroundImage: `url("${publicAsset('Barra.png')}"), linear-gradient(90deg, #dbeafe 0%, #eff6ff 60%, #ffffff 100%)`,
-              backgroundPosition: 'left center, center',
-              backgroundSize: 'cover',
-              backgroundRepeat: 'no-repeat',
-              minHeight: '140px'
-            }}
-          >
-            <div style={{ zIndex: 2, maxWidth: '600px' }}>
-              <h2 className="fw-bold mb-1" style={{ color: '#0f2b5c', fontSize: '1.9rem' }}>
-                Bienvenido de nuevo, Dr. Alejandro
+        {/* BANNER PRINCIPAL */}
+        <Card className="admin-banner border-0 shadow-sm rounded-4 mb-4 overflow-hidden position-relative">
+          <div className="admin-banner-content p-4 p-md-5 d-flex justify-content-between align-items-center position-relative">
+            <img
+              className="admin-banner-image"
+              src={publicAsset('Barra.jpeg')}
+              alt=""
+              aria-hidden="true"
+              onError={(e) => { e.currentTarget.style.display = 'none'; }}
+            />
+            <div className="admin-banner-copy">
+              <h2 className="fw-bold mb-2">
+                Bienvenido, {nombreAdministrador}
               </h2>
               <p className="text-secondary small mb-0">
                 {seccionActiva === 'dashboard' && 'Aquí tienes un resumen de la actividad reciente en el sistema.'}
@@ -326,22 +380,6 @@ export const AdminDashboard = () => {
                 {seccionActiva === 'pqrs' && 'Gestión de peticiones, quejas, reclamos y sugerencias de clientes.'}
               </p>
             </div>
-
-            <img
-              src="/avatarperro.png"
-              alt="Mascota"
-              style={{
-                position: 'absolute',
-                right: '25px',
-                top: '50%',
-                transform: 'translateY(-50%)',
-                maxHeight: '120px',
-                width: 'auto',
-                objectFit: 'contain',
-                zIndex: 2
-              }}
-              onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.src = publicAsset('Golden.png'); }}
-            />
           </div>
         </Card>
 
@@ -350,22 +388,22 @@ export const AdminDashboard = () => {
           <>
             <Row className="g-3 mb-4">
               <Col md={3}>
-                <Card className="border-0 shadow-sm rounded-4 p-3 text-white" style={{ backgroundColor: '#22c55e' }}>
+                <Card className="admin-stat-card admin-stat-card--green border-0 shadow-sm rounded-4 p-3 text-white">
                   <div className="d-flex align-items-center gap-3"><div className="fs-3">📅</div><div><h2 className="fw-bold mb-0">8</h2><small style={{ fontSize: '12px' }}>Citas para hoy</small></div></div>
                 </Card>
               </Col>
               <Col md={3}>
-                <Card className="border-0 shadow-sm rounded-4 p-3 text-white" style={{ backgroundColor: '#3b82f6' }}>
+                <Card className="admin-stat-card admin-stat-card--blue border-0 shadow-sm rounded-4 p-3 text-white">
                   <div className="d-flex align-items-center gap-3"><div className="fs-3">👥</div><div><h2 className="fw-bold mb-0">{usuarios.length}</h2><small style={{ fontSize: '12px' }}>Empleados registrados</small></div></div>
                 </Card>
               </Col>
               <Col md={3}>
-                <Card className="border-0 shadow-sm rounded-4 p-3 text-white" style={{ backgroundColor: '#38bdf8' }}>
+                <Card className="admin-stat-card admin-stat-card--cyan border-0 shadow-sm rounded-4 p-3 text-white">
                   <div className="d-flex align-items-center gap-3"><div className="fs-3">🐾</div><div><h2 className="fw-bold mb-0">83</h2><small style={{ fontSize: '12px' }}>Mascotas atendidas</small></div></div>
                 </Card>
               </Col>
               <Col md={3}>
-                <Card className="border-0 shadow-sm rounded-4 p-3 text-white" style={{ backgroundColor: '#eab308' }}>
+                <Card className="admin-stat-card admin-stat-card--amber border-0 shadow-sm rounded-4 p-3 text-white">
                   <div className="d-flex align-items-center gap-3"><div className="fs-3">📦</div><div><h2 className="fw-bold mb-0">{productos.length}</h2><small style={{ fontSize: '12px' }}>Productos en Inventario</small></div></div>
                 </Card>
               </Col>

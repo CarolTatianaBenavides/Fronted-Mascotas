@@ -10,8 +10,7 @@ import { VetDashboard } from './pages/VetDashboard';
 import { AdminDashboard } from './pages/AdminDashboard';
 import { RecepcionDashboard } from './pages/RecepcionDashboard';
 import ClienteDashboard from './pages/ClienteDashboard';
-
-import { startTokenRenewal } from './services/api.js';
+import { startTokenRenewal, TOKEN_STORAGE_KEY } from './services/api.js';
 
 const normalizarRol = (rol) => {
   const clave = String(rol || '').toUpperCase();
@@ -40,27 +39,13 @@ function leerUsuario() {
 
 function RutaProtegida({ roles, children }) {
   const usuario = leerUsuario();
-  const token = localStorage.getItem('token');
-
-  if (!usuario || !token) {
-
-    return <Navigate to="/login" replace />;
-  }
+  const token = localStorage.getItem(TOKEN_STORAGE_KEY);
 
   if (!usuario || !token) {
     return <Navigate to="/login" replace />;
   }
 
-  const rolUsuario = String(usuario.rol || usuario.role || '').trim().toUpperCase();
-  const rolesNormalizados = {
-    ADMIN: 'admin',
-    ADMINISTRADOR: 'admin',
-    CLIENTE: 'cliente',
-    CUSTOMER: 'cliente',
-    RECEPCIONISTA: 'recepcionista',
-    VETERINARIO: 'veterinario',
-  };
-  const rol = rolesNormalizados[rolUsuario];
+  const rol = normalizarRol(usuario.rol || usuario.role);
 
   if (roles && !roles.includes(rol)) {
     const rutasPorRol = {
@@ -69,7 +54,7 @@ function RutaProtegida({ roles, children }) {
       recepcionista: '/recepcion',
       veterinario: '/veterinario'
     };
-    return <Navigate to={rutasPorRol[usuario.rol] || '/'} replace />;
+    return <Navigate to={rutasPorRol[rol] || '/'} replace />;
   }
 
   return children;

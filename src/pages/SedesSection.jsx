@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Alert, Badge, Button, Form, Modal, Spinner, Table } from 'react-bootstrap';
 import { sedesApi } from '../services/sedes.services';
+import Swal from 'sweetalert2';
 
 const LIMITE_SEDES = 10;
 
@@ -28,7 +29,6 @@ export const SedesSection = () => {
   const [cargando, setCargando] = useState(true);
   const [guardando, setGuardando] = useState(false);
   const [error, setError] = useState('');
-  const [mensaje, setMensaje] = useState('');
   const [modalVisible, setModalVisible] = useState(false);
   const [modoModal, setModoModal] = useState('create');
   const [sedeSeleccionada, setSedeSeleccionada] = useState(null);
@@ -125,7 +125,6 @@ export const SedesSection = () => {
     setGuardando(true);
     setCargando(true);
     setError('');
-    setMensaje('');
 
     const datos = {
       nombre: formulario.nombre.trim(),
@@ -143,7 +142,14 @@ export const SedesSection = () => {
         : await sedesApi.create(datos);
 
       setModalVisible(false);
-      setMensaje(respuesta.data.msg || 'Sede guardada correctamente.');
+      await Swal.fire({
+        icon: 'success',
+        title: modoModal === 'edit' ? 'Sede actualizada' : 'Sede registrada',
+        text: respuesta.data.msg || 'La información se guardó correctamente.',
+        confirmButtonColor: '#2874c8',
+        timer: 1500,
+        showConfirmButton: false,
+      });
 
       const paginaDestino = modoModal === 'create' ? 1 : pagina;
       if (paginaDestino !== pagina) {
@@ -160,18 +166,32 @@ export const SedesSection = () => {
   };
 
   const eliminarSede = async (sede) => {
-    const confirmado = window.confirm(
-      `¿Eliminar permanentemente la sede "${sede.nombre}"? Esta acción no se puede deshacer.`
-    );
-    if (!confirmado) return;
+    const confirmacion = await Swal.fire({
+      title: '¿Eliminar sede?',
+      text: `La sede "${sede.nombre}" se eliminará permanentemente. Esta acción no se puede deshacer.`,
+      icon: 'warning',
+      showCancelButton: true,
+      confirmButtonText: 'Sí, eliminar',
+      cancelButtonText: 'Cancelar',
+      confirmButtonColor: '#dc3545',
+      cancelButtonColor: '#6c757d',
+      reverseButtons: true,
+    });
+    if (!confirmacion.isConfirmed) return;
 
     setError('');
-    setMensaje('');
     setCargando(true);
 
     try {
       await sedesApi.remove(sede._id);
-      setMensaje('Sede eliminada permanentemente.');
+      await Swal.fire({
+        icon: 'success',
+        title: 'Sede eliminada',
+        text: 'La sede se eliminó permanentemente.',
+        confirmButtonColor: '#2874c8',
+        timer: 1500,
+        showConfirmButton: false,
+      });
       const resultado = await cargarSedes(pagina, filtroActiva);
       if (resultado && resultado.sedes.length === 0 && pagina > 1) {
         setPagina(pagina - 1);
@@ -203,7 +223,6 @@ export const SedesSection = () => {
       </div>
 
       {error && <Alert variant="danger" dismissible onClose={() => setError('')}>{error}</Alert>}
-      {mensaje && <Alert variant="success" dismissible onClose={() => setMensaje('')}>{mensaje}</Alert>}
 
       <div className="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
         <Form.Group className="d-flex align-items-center gap-2">
