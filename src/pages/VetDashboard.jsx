@@ -3,34 +3,20 @@ import { Row, Col, Card, Table, Button, Badge, Form, Modal, ProgressBar, Alert }
 import { useNavigate } from 'react-router-dom';
 import Swal from 'sweetalert2';
 import { clearAuthSession, MOCK_API_URL } from '../services/api.js';
+import { citasApi } from '../services/citas.services.js';
+import { mascotasApi } from '../services/mascotas.services.js';
+import { consultasApi } from '../services/consultas.services.js';
+import { tratamientosApi } from '../services/tratamientos.services.js';
+import { listarTodasLasPaginas } from '../services/paginacion.services.js';
 
-/* ===================== CONEXIÓN JSON SERVER ===================== */
+/* ===================== DISPONIBILIDAD EN JSON SERVER ===================== */
 const API_URL = MOCK_API_URL;
-
-const normCitas = (l) => (l || []).map((c) => ({ ...c, mascotaId: String(c.mascotaId) }));
-const normMascotas = (l) => (l || []).map((m) => ({ ...m, id: String(m.id) }));
-const normPorMascota = (l) => (l || []).map((x) => ({ ...x, mascotaId: String(x.mascotaId) }));
 
 const api = {
   get: async (recurso) => {
     const respuesta = await fetch(`${API_URL}/${recurso}`);
     if (!respuesta.ok) throw new Error(`Error al consultar ${recurso}`);
     return respuesta.json();
-  },
-  post: async (recurso, datos) => {
-    const respuesta = await fetch(`${API_URL}/${recurso}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(datos) });
-    if (!respuesta.ok) throw new Error(`Error al guardar en ${recurso}`);
-    return respuesta.json();
-  },
-  patch: async (recurso, id, datos) => {
-    const respuesta = await fetch(`${API_URL}/${recurso}/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(datos) });
-    if (!respuesta.ok) throw new Error(`Error al actualizar ${recurso}`);
-    return respuesta.json();
-  },
-  delete: async (recurso, id) => {
-    const respuesta = await fetch(`${API_URL}/${recurso}/${id}`, { method: 'DELETE' });
-    if (!respuesta.ok) throw new Error(`Error al eliminar de ${recurso}`);
-    return true;
   },
   patchDisponibilidad: async (datos) => {
     const respuesta = await fetch(`${API_URL}/disponibilidad`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(datos) });
@@ -39,13 +25,96 @@ const api = {
   }
 };
 
+const ESTADOS_CITA = {
+  PROGRAMADA: 'Pendiente',
+  CONFIRMADA: 'Confirmada',
+  ATENDIDA: 'Completada',
+  NO_ASISTIO: 'No asistió',
+  CANCELADA: 'Cancelada',
+};
+
+const nombrePersona = (persona) =>
+  [persona?.nombres, persona?.apellidos].filter(Boolean).join(' ').trim();
+
+const mapearMascotaVet = (mascota) => {
+  const fechaNacimiento = mascota.fechaNacimiento ? new Date(mascota.fechaNacimiento) : null;
+  const edad = fechaNacimiento && !Number.isNaN(fechaNacimiento.getTime())
+    ? `${Math.max(0, new Date().getFullYear() - fechaNacimiento.getFullYear())} años`
+    : '—';
+  const tutor = nombrePersona(mascota.cliente?.usuario);
+  const especies = {
+    PERRO: 'Perro',
+    GATO: 'Gato',
+    AVE: 'Ave',
+    ROEDOR: 'Roedor',
+    REPTIL: 'Reptil',
+    OTRO: 'Otro',
+  };
+  const sexos = { MACHO: 'Macho', HEMBRA: 'Hembra', DESCONOCIDO: '—' };
+
+  return {
+    ...mascota,
+    id: String(mascota._id || mascota.id || ''),
+    especie: especies[mascota.especie] || mascota.especie || '—',
+    raza: mascota.raza || '—',
+    edad,
+    sexo: sexos[mascota.sexo] || mascota.sexo || '—',
+    peso: mascota.pesoKg ? `${mascota.pesoKg} kg` : '—',
+    tutor: tutor || 'Sin tutor',
+    telefono: mascota.cliente?.usuario?.telefono || 'Sin teléfono',
+    vacunas: '—',
+    alergias: mascota.manejoEspecial?.observaciones || '—',
+  };
+};
+
+const mapearCitaVet = (cita) => {
+  const fechaInicio = new Date(cita.fechaInicio);
+  const mascota = cita.mascota && typeof cita.mascota === 'object' ? cita.mascota : {};
+  const cliente = cita.cliente && typeof cita.cliente === 'object' ? cita.cliente : {};
+
+  return {
+    ...cita,
+    id: String(cita._id || cita.id || ''),
+    mascotaId: String(mascota._id || cita.mascota || ''),
+    fecha: Number.isNaN(fechaInicio.getTime()) ? '' : fmtISO(fechaInicio),
+    hora: Number.isNaN(fechaInicio.getTime())
+      ? ''
+      : `${pad(fechaInicio.getHours())}:${pad(fechaInicio.getMinutes())}`,
+    motivo: cita.servicio?.nombre || cita.observaciones || 'Consulta general',
+    estado: ESTADOS_CITA[cita.estado] || cita.estado || 'Pendiente',
+    nota: cita.observaciones || '',
+    sugerencia: null,
+    tutor: nombrePersona(cliente.usuario) || 'Sin tutor',
+  };
+};
+
+const mapearConsultaVet = (consulta) => ({
+  ...consulta,
+  id: String(consulta._id || consulta.id || ''),
+  mascotaId: String(consulta.mascota?._id || consulta.mascota || ''),
+  citaId: String(consulta.cita?._id || consulta.cita || ''),
+  fecha: Number.isNaN(new Date(consulta.fecha).getTime()) ? '' : fmtISO(new Date(consulta.fecha)),
+  hora: consulta.cita?.fechaInicio
+    ? `${pad(new Date(consulta.cita.fechaInicio).getHours())}:${pad(new Date(consulta.cita.fechaInicio).getMinutes())}`
+    : '',
+  motivo: consulta.cita?.servicio?.nombre || consulta.cita?.observaciones || 'Consulta general',
+  vet: nombrePersona(consulta.veterinario?.usuario) || 'Veterinario',
+});
+
+const mapearTratamientoVet = (tratamiento) => ({
+  ...tratamiento,
+  id: String(tratamiento._id || tratamiento.id || ''),
+  mascotaId: String(tratamiento.mascota?._id || tratamiento.mascota || ''),
+  inicio: Number.isNaN(new Date(tratamiento.inicio).getTime()) ? '' : fmtISO(new Date(tratamiento.inicio)),
+  duracionDias: Number(tratamiento.duracionDias || 0),
+});
+
 /* ===================== HELPERS ===================== */
 const pad = (n) => String(n).padStart(2, '0');
 const fmtISO = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const parseISO = (s) => new Date(`${s}T00:00:00`);
 const addDias = (iso, n) => { const d = parseISO(iso); d.setDate(d.getDate() + n); return fmtISO(d); };
 const aMin = (h) => { const [a, b] = h.split(':').map(Number); return a * 60 + b; };
-const deMin = (m) => `${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
 const fmtHora = (h) => { const [a, b] = h.split(':').map(Number); return `${pad(a % 12 || 12)}:${pad(b)} ${a >= 12 ? 'PM' : 'AM'}`; };
 const fmtFecha = (iso) => parseISO(iso).toLocaleDateString('es-CO', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
 const DIAS = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
@@ -70,7 +139,7 @@ const mostrarNotificacion = (icon, texto) => Toast.fire({ icon, title: texto });
 const ResumenGeneral = ({ citasHoy, solicitudes, urgenciasPend, mascotas }) => {
   const tarjetas = [
     { titulo: 'Citas para hoy', cantidad: citasHoy.length, icono: '📋', color: '#2563eb', fondo: '#eff6ff' },
-    { titulo: 'Solicitudes pendientes', cantidad: solicitudes.length, icono: '🔔', color: '#d97706', fondo: '#fffbeb' },
+    { titulo: 'Pendientes de confirmación', cantidad: solicitudes.length, icono: '🔔', color: '#d97706', fondo: '#fffbeb' },
     { titulo: 'Urgencias activas', cantidad: urgenciasPend, icono: '🚨', color: '#dc2626', fondo: '#fef2f2' },
     { titulo: 'Pacientes registrados', cantidad: mascotas.length, icono: '🐾', color: '#059669', fondo: '#ecfdf5' }
   ];
@@ -124,14 +193,26 @@ const BANNER_TEXTOS = {
   disponibilidad: ['Disponibilidad', 'Configura tu horario, estado y bloqueos.']
 };
 
-const colorEstado = { 'Pendiente': 'warning', 'Confirmada': 'primary', 'En atención': 'info', 'Completada': 'success', 'Reprogramación sugerida': 'secondary', 'Rechazada': 'danger', 'Cancelada': 'dark' };
+const colorEstado = { 'Pendiente': 'warning', 'Confirmada': 'primary', 'Completada': 'success', 'No asistió': 'secondary', 'Cancelada': 'dark' };
 const colorMotivo = { 'Vacunación': 'primary', 'Urgencia': 'danger', 'Consulta': 'success', 'Chequeo': 'info', 'Control': 'secondary', 'Cirugía': 'dark' };
+const CONSULTA_VACIA = {
+  peso: '',
+  temperatura: '',
+  proximoControl: '',
+  diagnostico: '',
+  tratamiento: '',
+  observaciones: '',
+  medicamentos: [],
+};
 
 /* ===================== COMPONENTE PRINCIPAL ===================== */
 export const VetDashboard = () => {
   const navigate = useNavigate();
   const [seccionActiva, setSeccionActiva] = useState('dashboard');
   const [cargando, setCargando] = useState(true);
+  const [errorCarga, setErrorCarga] = useState('');
+  const [reintentoCarga, setReintentoCarga] = useState(0);
+  const [errorDisponibilidad, setErrorDisponibilidad] = useState('');
 
   const [mascotas, setMascotas] = useState([]);
   const [citas, setCitas] = useState([]);
@@ -158,126 +239,84 @@ export const VetDashboard = () => {
   const [nuevoBloqueo, setNuevoBloqueo] = useState({ fecha: HOY, inicio: '08:00', fin: '10:00', motivo: '' });
 
   const [modal, setModal] = useState(null);
-  const [formReprog, setFormReprog] = useState({ fecha: HOY, hora: '08:00', mensaje: '' });
   const medVacio = { nombre: '', dosis: '', frecuencia: '', duracionDias: 5, via: 'Oral', indicaciones: '' };
-  const [formConsulta, setFormConsulta] = useState({});
+  const [formConsulta, setFormConsulta] = useState({ ...CONSULTA_VACIA });
   const [erroresForm, setErroresForm] = useState({});
+  const [guardandoConsulta, setGuardandoConsulta] = useState(false);
 
   useEffect(() => {
+    let componenteActivo = true;
     const cargarDatos = async () => {
       try {
         setCargando(true);
-        const [mascotasDB, citasDB, consultasDB, tratamientosDB, disponibilidadDB] = await Promise.all([
-          api.get('mascotas'), api.get('citas'), api.get('consultas'), api.get('tratamientos'), api.get('disponibilidad')
+        const [mascotasDB, citasDB, consultasDB, tratamientosDB] = await Promise.all([
+          listarTodasLasPaginas(mascotasApi.list, 'mascotas'),
+          listarTodasLasPaginas(citasApi.list, 'citas'),
+          listarTodasLasPaginas(consultasApi.list, 'consultas'),
+          listarTodasLasPaginas(tratamientosApi.list, 'tratamientos'),
         ]);
-        setMascotas(normMascotas(mascotasDB));
-        setCitas(normCitas(citasDB));
-        setConsultas(normPorMascota(consultasDB));
-        setTratamientos(normPorMascota(tratamientosDB));
-
-        if (disponibilidadDB) {
-          setEstadoVet(disponibilidadDB.estadoVet || 'disponible');
-          setHorario(disponibilidadDB.horario || {});
-          setAlmuerzo(disponibilidadDB.almuerzo || { inicio: '12:00', fin: '13:00' });
-          setDuracion(disponibilidadDB.duracion || 30);
-          setAceptaUrgencias(disponibilidadDB.aceptaUrgencias ?? true);
-          setBloqueos(disponibilidadDB.bloqueos || []);
-        }
+        if (!componenteActivo) return;
+        setMascotas(mascotasDB.map(mapearMascotaVet));
+        setCitas(citasDB.map(mapearCitaVet));
+        setConsultas(consultasDB.map(mapearConsultaVet));
+        setTratamientos(tratamientosDB.map(mapearTratamientoVet));
+        setErrorCarga('');
       } catch (error) {
-        console.error('Error cargando datos:', error);
-        mostrarNotificacion('error', 'No se pudieron cargar los datos. Verifica JSON Server.');
-      } finally { setCargando(false); }
+        if (componenteActivo) {
+          setErrorCarga(error.message || 'No se pudieron cargar los datos veterinarios.');
+        }
+      } finally {
+        if (componenteActivo) setCargando(false);
+      }
     };
     cargarDatos();
+    return () => {
+      componenteActivo = false;
+    };
+  }, [reintentoCarga]);
+
+  useEffect(() => {
+    let componenteActivo = true;
+    const cargarDisponibilidad = async () => {
+      try {
+        const disponibilidadDB = await api.get('disponibilidad');
+        if (!componenteActivo || !disponibilidadDB) return;
+        setEstadoVet(disponibilidadDB.estadoVet || 'disponible');
+        setHorario(disponibilidadDB.horario || {});
+        setAlmuerzo(disponibilidadDB.almuerzo || { inicio: '12:00', fin: '13:00' });
+        setDuracion(disponibilidadDB.duracion || 30);
+        setAceptaUrgencias(disponibilidadDB.aceptaUrgencias ?? true);
+        setBloqueos(disponibilidadDB.bloqueos || []);
+        setErrorDisponibilidad('');
+      } catch (error) {
+        if (componenteActivo) {
+          setErrorDisponibilidad(error.message || 'No se pudo cargar la disponibilidad de JSON Server.');
+        }
+      }
+    };
+    cargarDisponibilidad();
+    return () => {
+      componenteActivo = false;
+    };
   }, []);
 
   useEffect(() => {
+    let componenteActivo = true;
     const id = setInterval(async () => {
-      try { setCitas(normCitas(await api.get('citas'))); } catch { /* silencioso */ }
-    }, 15000);
-    return () => clearInterval(id);
-  }, []);
-
-  const actualizarCita = async (id, cambios) => {
-    try {
-      const actualizada = await api.patch('citas', id, cambios);
-      setCitas((prev) => prev.map((c) => c.id === id ? actualizada : c));
-      return actualizada;
-    } catch { mostrarNotificacion('error', 'No se pudo actualizar la cita.'); return null; }
-  };
-
-  const conflicto = (fecha, hora, ignorarId) => {
-    const dia = horario[parseISO(fecha).getDay()];
-    if (!dia || !dia.activo) return `No atiendes este día.`;
-    const m = aMin(hora);
-    if (m < aMin(dia.inicio) || m + duracion > aMin(dia.fin)) return `Fuera de horario.`;
-    if (m < aMin(almuerzo.fin) && m + duracion > aMin(almuerzo.inicio)) return 'Coincide con tu descanso.';
-    const b = bloqueos.find((x) => x.fecha === fecha && m < aMin(x.fin) && m + duracion > aMin(x.inicio));
-    if (b) return `Bloqueo activo: ${b.motivo || 'No disponible'}.`;
-    const otra = citas.find((c) => c.id !== ignorarId && c.fecha === fecha && ['Confirmada', 'En atención'].includes(c.estado) && m < aMin(c.hora) + duracion && m + duracion > aMin(c.hora));
-    if (otra) return `Ya tienes cita con ${mascotaDe(otra.mascotaId).nombre} a las ${fmtHora(otra.hora)}.`;
-    return null;
-  };
-
-  const sugerirHorario = (fecha, hora, ignorarId) => {
-    for (let d = 0; d < 21; d++) {
-      const f = addDias(fecha, d);
-      const dia = horario[parseISO(f).getDay()];
-      if (!dia || !dia.activo) continue;
-      for (let m = aMin(dia.inicio); m + duracion <= aMin(dia.fin); m += duracion) {
-        if (f === fecha && m <= aMin(hora)) continue;
-        if (!conflicto(f, deMin(m), ignorarId)) return { fecha: f, hora: deMin(m) };
+      try {
+        const citasActualizadas = await listarTodasLasPaginas(citasApi.list, 'citas');
+        if (componenteActivo) setCitas(citasActualizadas.map(mapearCitaVet));
+      } catch (error) {
+        if (componenteActivo) {
+          setErrorCarga(error.message || 'No se pudo actualizar la agenda.');
+        }
       }
-    }
-    return { fecha, hora };
-  };
-
-  const confirmarCita = async (c) => {
-    const problema = conflicto(c.fecha, c.hora, c.id);
-    if (problema && !(c.motivo === 'Urgencia' && aceptaUrgencias)) {
-      mostrarNotificacion('warning', `No puedes confirmar: ${problema}`);
-      abrirReprogramar(c);
-      return;
-    }
-    const actualizada = await actualizarCita(c.id, { estado: 'Confirmada' });
-    if (actualizada) mostrarNotificacion('success', `Cita de ${mascotaDe(c.mascotaId).nombre} confirmada.`);
-  };
-
-  const abrirReprogramar = (c) => {
-    setModal({ tipo: 'reprogramar', cita: c });
-    setFormReprog({ fecha: c.fecha || HOY, hora: c.hora || '09:00', mensaje: 'No tengo disponibilidad en ese horario. Te propongo esta alternativa.' });
-    try {
-      const sugerencia = sugerirHorario(c.fecha, c.hora, c.id);
-      if (sugerencia) setFormReprog({ fecha: sugerencia.fecha, hora: sugerencia.hora, mensaje: formReprog.mensaje });
-    } catch (error) { console.error(error); }
-  };
-
-  const enviarSugerencia = async () => {
-    const c = modal.cita;
-    if (conflicto(formReprog.fecha, formReprog.hora, c.id)) {
-      mostrarNotificacion('error', 'El nuevo horario tampoco está libre.');
-      return;
-    }
-    const actualizada = await actualizarCita(c.id, { estado: 'Reprogramación sugerida', sugerencia: { fecha: formReprog.fecha, hora: formReprog.hora, mensaje: formReprog.mensaje } });
-    if (actualizada) { setModal(null); mostrarNotificacion('success', 'Propuesta de horario enviada al cliente.'); }
-  };
-
-  const iniciarAtencion = async (c) => {
-    const actualizada = await actualizarCita(c.id, { estado: 'En atención' });
-    if (actualizada) mostrarNotificacion('info', `Atención iniciada con ${mascotaDe(c.mascotaId).nombre}.`);
-  };
-
-  const simularSolicitudCliente = async () => {
-    if (mascotas.length === 0) return mostrarNotificacion('warning', 'No hay mascotas registradas.');
-    const m = mascotas[Math.floor(Math.random() * mascotas.length)];
-    const f = addDias(HOY, Math.floor(Math.random() * 4));
-    const h = deMin(aMin('08:00') + 30 * Math.floor(Math.random() * 16));
-    try {
-      const guardada = await api.post('citas', { fecha: f, hora: h, mascotaId: m.id, motivo: 'Consulta', estado: 'Pendiente', nota: 'Solicitud web', sugerencia: null });
-      setCitas((p) => [...p, guardada]);
-      mostrarNotificacion('warning', `🔔 Nueva solicitud de ${m.tutor} para ${m.nombre}.`);
-    } catch { mostrarNotificacion('error', 'No se pudo registrar la solicitud.'); }
-  };
+    }, 15000);
+    return () => {
+      componenteActivo = false;
+      clearInterval(id);
+    };
+  }, []);
 
   const guardarDisponibilidad = async () => {
     try {
@@ -290,30 +329,85 @@ export const VetDashboard = () => {
     const c = modal.cita;
     const nuevosErrores = {};
     if (!formConsulta.diagnostico?.trim()) nuevosErrores.diagnostico = 'El diagnóstico es obligatorio.';
-    if (!formConsulta.peso?.trim()) nuevosErrores.peso = 'El peso es obligatorio.';
+    const peso = Number(formConsulta.peso);
+    if (!Number.isFinite(peso) || peso <= 0) nuevosErrores.peso = 'El peso debe ser un número mayor que cero.';
+    const temperatura = formConsulta.temperatura === '' || formConsulta.temperatura == null
+      ? undefined
+      : Number(formConsulta.temperatura);
+    if (temperatura !== undefined && (!Number.isFinite(temperatura) || temperatura < 0)) {
+      nuevosErrores.temperatura = 'La temperatura debe ser un número igual o mayor que cero.';
+    }
     if (Object.keys(nuevosErrores).length > 0) {
       setErroresForm(nuevosErrores);
       mostrarNotificacion('error', 'Por favor completa los campos obligatorios.');
       return;
     }
+    const meds = (formConsulta.medicamentos || [])
+      .filter((medicamento) => medicamento.nombre?.trim())
+      .map((medicamento) => ({
+        ...medicamento,
+        nombre: medicamento.nombre.trim(),
+        duracionDias: Number(medicamento.duracionDias),
+      }));
+    const medicamentoInvalido = meds.some((medicamento) =>
+      !Number.isInteger(medicamento.duracionDias) || medicamento.duracionDias < 1
+    );
+    if (medicamentoInvalido) {
+      mostrarNotificacion('error', 'La duración de cada medicamento debe ser un número entero de días mayor que cero.');
+      return;
+    }
+
     setErroresForm({});
-    const meds = (formConsulta.medicamentos || []).filter((m) => m.nombre.trim());
-    const nuevaConsulta = { citaId: c.id, fecha: c.fecha, hora: c.hora, mascotaId: c.mascotaId, motivo: c.motivo, ...formConsulta, medicamentos: meds, vet: 'Dr. Carlos' };
+    setGuardandoConsulta(true);
     try {
-      const consultaGuardada = await api.post('consultas', nuevaConsulta);
-      setConsultas((p) => [consultaGuardada, ...p]);
-      await actualizarCita(c.id, { estado: 'Completada' });
-      setModal(null); setFormConsulta({});
+      const respuesta = await consultasApi.create({
+        citaId: c.id,
+        peso,
+        temperatura,
+        proximoControl: formConsulta.proximoControl || undefined,
+        diagnostico: formConsulta.diagnostico.trim(),
+        tratamiento: formConsulta.tratamiento || '',
+        observaciones: formConsulta.observaciones || '',
+        medicamentos: meds,
+      });
+      const consultaGuardada = respuesta.data?.data;
+      if (!consultaGuardada) {
+        throw new Error('El servidor no devolvió la consulta registrada.');
+      }
+
+      setConsultas((actuales) => [mapearConsultaVet(consultaGuardada), ...actuales]);
+      setCitas((actuales) => actuales.map((cita) =>
+        cita.id === c.id ? { ...cita, estado: 'Completada' } : cita
+      ));
+      if (meds.length > 0) {
+        try {
+          const tratamientosActualizados = await listarTodasLasPaginas(tratamientosApi.list, 'tratamientos');
+          setTratamientos(tratamientosActualizados.map(mapearTratamientoVet));
+        } catch (error) {
+          setErrorCarga(`Consulta registrada, pero no se pudo actualizar la lista de tratamientos: ${error.message}`);
+        }
+      }
+      setModal(null); setFormConsulta({ ...CONSULTA_VACIA });
       mostrarNotificacion('success', `Consulta de ${mascotaDe(c.mascotaId).nombre} finalizada y guardada.`);
-    } catch { mostrarNotificacion('error', 'Error al guardar la consulta.'); }
+    } catch (error) {
+      mostrarNotificacion('error', error.message || 'Error al guardar la consulta.');
+    } finally {
+      setGuardandoConsulta(false);
+    }
   };
 
   const cambiarEstadoTratamiento = async (t, nuevoEstado) => {
     try {
-      const actualizado = await api.patch('tratamientos', t.id, { estado: nuevoEstado });
-      setTratamientos((p) => p.map((x) => (x.id === t.id ? actualizado : x)));
+      const respuesta = await tratamientosApi.updateState(t.id, nuevoEstado);
+      const actualizado = respuesta.data?.data;
+      if (!actualizado) throw new Error('El servidor no devolvió el tratamiento actualizado.');
+      setTratamientos((actuales) => actuales.map((x) =>
+        x.id === t.id ? mapearTratamientoVet(actualizado) : x
+      ));
       mostrarNotificacion('success', `Tratamiento marcado como ${nuevoEstado.toLowerCase()}.`);
-    } catch { mostrarNotificacion('error', 'No se pudo actualizar el tratamiento.'); }
+    } catch (error) {
+      mostrarNotificacion('error', error.message || 'No se pudo actualizar el tratamiento.');
+    }
   };
 
   const setMed = (i, campo, valor) => setFormConsulta((f) => ({ ...f, medicamentos: f.medicamentos.map((m, k) => (k === i ? { ...m, [campo]: valor } : m)) }));
@@ -339,7 +433,7 @@ export const VetDashboard = () => {
 
   const idsAtendidos = new Set(consultas.map((c) => c.mascotaId));
   const pacientesVista = mascotas.filter((m) => (verSoloAtendidos ? idsAtendidos.has(m.id) : true));
-  const urgenciasPend = citas.filter((c) => c.motivo === 'Urgencia' && !['Completada', 'Rechazada'].includes(c.estado)).length;
+  const urgenciasPend = citas.filter((c) => c.motivo === 'Urgencia' && !['Completada', 'No asistió', 'Cancelada'].includes(c.estado)).length;
   
   const perros = consultas.filter((c) => mascotaDe(c.mascotaId).especie?.includes('Perro')).length;
   const gatos = consultas.length - perros;
@@ -355,7 +449,7 @@ export const VetDashboard = () => {
   const offset = (mesVista.getDay() + 6) % 7;
   const diasMes = new Date(mesVista.getFullYear(), mesVista.getMonth() + 1, 0).getDate();
   const celdas = [...Array(offset).fill(null), ...Array.from({ length: diasMes }, (_, i) => i + 1)];
-  const diasConCitas = new Set(citas.filter((c) => !['Rechazada', 'Cancelada'].includes(c.estado)).map((c) => c.fecha));
+  const diasConCitas = new Set(citas.filter((c) => !['No asistió', 'Cancelada'].includes(c.estado)).map((c) => c.fecha));
 
   const menu = [
     ['dashboard', '📊 Panel de control'], ['agenda', '📅 Mi Agenda'], ['pacientes', '🐾 Pacientes'],
@@ -381,6 +475,12 @@ export const VetDashboard = () => {
         navigate('/login');
       }
     });
+  };
+
+  const reintentarCarga = () => {
+    setErrorCarga('');
+    setCargando(true);
+    setReintentoCarga((actual) => actual + 1);
   };
 
   if (cargando) {
@@ -512,9 +612,6 @@ export const VetDashboard = () => {
         <div className="d-flex justify-content-between align-items-center mb-4">
           <div><h3 className="fw-bold mb-0" style={{ color: '#0f2b5c' }}>Zoolomascotas MX</h3><small className="text-muted">Panel de Gestión Veterinaria</small></div>
           <div className="d-flex align-items-center gap-3">
-            <Button variant="white" className="bg-white shadow-sm rounded-circle position-relative border" style={{ width: 44, height: 44 }} onClick={() => setModal({ tipo: 'solicitudes' })} title="Solicitudes">
-              🔔{solicitudes.length > 0 && <Badge bg="danger" pill className="position-absolute top-0 start-100 translate-middle">{solicitudes.length}</Badge>}
-            </Button>
             <div className="d-flex align-items-center gap-3 bg-white px-3 py-2 rounded-4 shadow-sm border">
               <div className="text-end">
                 <strong className="d-block text-dark small">Dr. Carlos Veterinario</strong>
@@ -528,7 +625,15 @@ export const VetDashboard = () => {
           </div>
         </div>
 
-        <Banner titulo={seccionActiva === 'dashboard' ? 'Bienvenido de nuevo, Dr. Carlos' : BANNER_TEXTOS[seccionActiva][0]} subtitulo={seccionActiva === 'dashboard' ? (solicitudes.length > 0 ? `Tienes ${solicitudes.length} solicitud(es) de cita por revisar.` : 'Aquí tienes un resumen de tus citas y actividades asignadas.') : BANNER_TEXTOS[seccionActiva][1]} />
+        <Banner titulo={seccionActiva === 'dashboard' ? 'Panel de Gestión Veterinaria' : BANNER_TEXTOS[seccionActiva][0]} subtitulo={seccionActiva === 'dashboard' ? (solicitudes.length > 0 ? `Tienes ${solicitudes.length} cita(s) pendiente(s) de confirmación por Recepción.` : 'Aquí tienes un resumen de tus citas y actividades asignadas.') : BANNER_TEXTOS[seccionActiva][1]} />
+        {errorCarga && (
+          <Alert variant="danger" dismissible onClose={() => setErrorCarga('')}>
+            <div className="d-flex justify-content-between align-items-center flex-wrap gap-2">
+              <span>{errorCarga}</span>
+              <Button variant="outline-danger" size="sm" onClick={reintentarCarga}>Reintentar</Button>
+            </div>
+          </Alert>
+        )}
 
         {/* TARJETAS DE RESUMEN (En todas las secciones) */}
         <ResumenGeneral citasHoy={citasHoy} solicitudes={solicitudes} urgenciasPend={urgenciasPend} mascotas={mascotas} />
@@ -554,8 +659,8 @@ export const VetDashboard = () => {
                           <td><Badge bg={colorEstado[c.estado]} text={c.estado === 'Pendiente' ? 'dark' : undefined} className="rounded-pill">{c.estado}</Badge></td>
                           <td>
                             {c.estado === 'Pendiente' && <Button size="sm" variant="warning" className="rounded-pill px-3 fw-bold" onClick={() => setSeccionActiva('agenda')}>Revisar</Button>}
-                            {c.estado === 'Confirmada' && <Button size="sm" className="rounded-pill px-3 fw-bold border-0" style={{ backgroundColor: '#0288d1' }} onClick={() => iniciarAtencion(c)}>Atender</Button>}
-                            {c.estado === 'En atención' && <Button size="sm" variant="success" className="rounded-pill px-3 fw-bold" onClick={() => setModal({ tipo: 'finalizar', cita: c })}>Finalizar</Button>}
+                            {c.estado === 'Confirmada' && <Button size="sm" className="rounded-pill px-3 fw-bold border-0" style={{ backgroundColor: '#0288d1' }} onClick={() => { setFormConsulta({ ...CONSULTA_VACIA }); setModal({ tipo: 'finalizar', cita: c }); }}>Registrar consulta</Button>}
+                            {c.estado === 'Completada' && <Button size="sm" variant="outline-primary" className="rounded-pill px-3 fw-bold" onClick={() => { setBusquedaHist(m.nombre); setSeccionActiva('historial'); }}>Ver historial</Button>}
                           </td>
                         </tr>
                       );
@@ -633,8 +738,7 @@ export const VetDashboard = () => {
           <Card className="border-0 shadow-sm rounded-4 overflow-hidden bg-white">
             <div className="p-4" style={{ background: 'linear-gradient(120deg, #eff6ff, #ffffff)', borderBottom: '1px solid #e5edf7' }}>
               <div className="d-flex justify-content-between align-items-center flex-wrap gap-3">
-                <div><h4 className="fw-bold mb-1" style={{ color: '#173b70' }}>📅 Agenda médica</h4><p className="text-secondary small mb-0">Administra las citas y el seguimiento de tus pacientes.</p></div>
-                <Button size="sm" className="rounded-pill px-3 fw-semibold border-0" style={{ backgroundColor: '#2563eb' }} onClick={simularSolicitudCliente}>+ Nueva solicitud de prueba</Button>
+                <div><h4 className="fw-bold mb-1" style={{ color: '#173b70' }}>📅 Agenda médica</h4><p className="text-secondary small mb-0">Consulta tus citas y registra la atención de las citas confirmadas.</p></div>
               </div>
             </div>
             <Card.Body className="p-4">
@@ -642,15 +746,14 @@ export const VetDashboard = () => {
                 <Col lg={7}><Form.Control type="search" placeholder="🔍 Buscar por mascota, tutor o motivo..." className="rounded-3 py-2" value={busquedaAgenda} onChange={(e) => setBusquedaAgenda(e.target.value)} /></Col>
                 <Col lg={3}>
                   <Form.Select className="rounded-3 py-2" value={filtroAgenda} onChange={(e) => setFiltroAgenda(e.target.value)}>
-                    {['Todas', 'Pendiente', 'Confirmada', 'En atención', 'Reprogramación sugerida', 'Completada', 'Rechazada', 'Cancelada'].map((e) => (<option key={e} value={e}>{e === 'Todas' ? 'Todos los estados' : e}</option>))}
+                    {['Todas', 'Pendiente', 'Confirmada', 'Completada', 'No asistió', 'Cancelada'].map((e) => (<option key={e} value={e}>{e === 'Todas' ? 'Todos los estados' : e}</option>))}
                   </Form.Select>
                 </Col>
                 <Col lg={2}><Button variant="outline-secondary" className="w-100 rounded-3 py-2" onClick={() => { setBusquedaAgenda(''); setFiltroAgenda('Todas'); }}>Limpiar</Button></Col>
               </Row>
               {solicitudes.length > 0 && (
-                <Alert variant="warning" className="rounded-3 border-0 d-flex justify-content-between align-items-center flex-wrap gap-2 bg-warning bg-opacity-10 text-warning-emphasis">
-                  <div><strong>🔔 Tienes {solicitudes.length} solicitud(es) pendientes.</strong><div className="small">Revisa la disponibilidad y responde a tus clientes.</div></div>
-                  <Button size="sm" variant="warning" className="rounded-pill fw-bold" onClick={() => setModal({ tipo: 'solicitudes' })}>Revisar solicitudes</Button>
+                <Alert variant="warning" className="rounded-3 border-0 bg-warning bg-opacity-10 text-warning-emphasis">
+                  <strong>🔔 Tienes {solicitudes.length} cita(s) pendiente(s) de confirmación por Recepción.</strong>
                 </Alert>
               )}
               <Table responsive hover className="align-middle mb-0">
@@ -659,22 +762,18 @@ export const VetDashboard = () => {
                   {agendaFiltrada.length === 0 && <tr><td colSpan={6} className="text-center py-5"><div style={{ fontSize: 38 }}>📅</div><h6 className="fw-bold mt-2">No encontramos citas</h6><p className="text-muted small mb-0">Prueba cambiando los filtros.</p></td></tr>}
                   {agendaFiltrada.map((c) => {
                     const m = mascotaDe(c.mascotaId);
-                    const prob = c.estado === 'Pendiente' ? conflicto(c.fecha, c.hora, c.id) : null;
                     return (
                       <tr key={c.id} style={{ transition: 'background-color 0.2s' }}>
                         <td><div className="fw-semibold text-dark small">{fmtFecha(c.fecha)}</div><div className="text-primary small fw-bold mt-1">🕒 {fmtHora(c.hora)}</div></td>
                         <td><div className="d-flex align-items-center gap-2"><div className="rounded-circle d-flex align-items-center justify-content-center" style={{ width: 40, height: 40, minWidth: 40, backgroundColor: '#eaf2ff', fontSize: 20 }}>{m.especie?.includes('Gato') ? '🐱' : '🐶'}</div><div><div className="fw-bold text-dark">{m.nombre || 'Mascota'}</div><small className="text-muted">{c.nota || 'Sin observaciones'}</small></div></div></td>
                         <td><div className="fw-semibold small">{m.tutor || 'Sin tutor'}</div><small className="text-muted">{m.telefono || 'Sin teléfono'}</small></td>
                         <td><Badge bg={colorMotivo[c.motivo] || 'secondary'} className="rounded-pill px-3 py-2">{c.motivo}</Badge></td>
-                        <td><Badge bg={colorEstado[c.estado] || 'secondary'} text={c.estado === 'Pendiente' ? 'dark' : undefined} className="rounded-pill px-3 py-2">{c.estado}</Badge>{c.sugerencia && <div className="small text-primary mt-2"><strong>Propuesta:</strong><div>{fmtFecha(c.sugerencia.fecha)} {fmtHora(c.sugerencia.hora)}</div></div>}{prob && <div className="small text-danger mt-2">⚠ {prob}</div>}</td>
+                        <td><Badge bg={colorEstado[c.estado] || 'secondary'} text={c.estado === 'Pendiente' ? 'dark' : undefined} className="rounded-pill px-3 py-2">{c.estado}</Badge>{c.estado === 'Pendiente' && <div className="small text-muted mt-2">Confirmación a cargo de Recepción</div>}</td>
                         <td>
                           <div className="d-flex gap-1 flex-wrap">
-                            {c.estado === 'Pendiente' && (<><Button size="sm" variant="success" className="rounded-pill px-3" onClick={() => confirmarCita(c)}>✓ Confirmar</Button><Button size="sm" variant="outline-primary" className="rounded-pill" onClick={() => abrirReprogramar(c)}>Reprogramar</Button></>)}
-                            {c.estado === 'Confirmada' && (<><Button size="sm" variant="primary" className="rounded-pill px-3" onClick={() => iniciarAtencion(c)}>Atender</Button><Button size="sm" variant="outline-secondary" className="rounded-pill" onClick={() => abrirReprogramar(c)}>Cambiar hora</Button></>)}
-                            {c.estado === 'En atención' && (<Button size="sm" variant="success" className="rounded-pill px-3" onClick={() => setModal({ tipo: 'finalizar', cita: c })}>Finalizar consulta</Button>)}
-                            {c.estado === 'Reprogramación sugerida' && (<><Badge bg="info" className="rounded-pill p-2">Esperando respuesta</Badge><Button size="sm" variant="outline-danger" className="rounded-pill" onClick={() => { actualizarCita(c.id, { estado: 'Pendiente', sugerencia: null }); mostrarNotificacion('info', 'Vuelta a pendiente.'); }}>Cancelar prop.</Button></>)}
+                            {c.estado === 'Confirmada' && <Button size="sm" variant="primary" className="rounded-pill px-3" onClick={() => { setFormConsulta({ ...CONSULTA_VACIA }); setModal({ tipo: 'finalizar', cita: c }); }}>Registrar consulta</Button>}
                             {c.estado === 'Completada' && (<Button size="sm" variant="outline-primary" className="rounded-pill" onClick={() => { setBusquedaHist(m.nombre); setSeccionActiva('historial'); }}>Ver historial</Button>)}
-                            {['Rechazada', 'Cancelada'].includes(c.estado) && (<span className="text-muted small">Sin acciones</span>)}
+                            {['No asistió', 'Cancelada'].includes(c.estado) && (<span className="text-muted small">Sin acciones</span>)}
                           </div>
                         </td>
                       </tr>
@@ -806,6 +905,7 @@ export const VetDashboard = () => {
             <Col lg={7}>
               <Card className="border-0 shadow-sm rounded-4 p-4 bg-white mb-4">
                 <h4 className="fw-bold text-dark mb-3">⚙️ Horario semanal</h4>
+                {errorDisponibilidad && <Alert variant="warning">{errorDisponibilidad}</Alert>}
                 <Table size="sm" className="align-middle">
                   <thead><tr><th>Día</th><th>Atiende</th><th>Desde</th><th>Hasta</th></tr></thead>
                   <tbody>
@@ -860,54 +960,13 @@ export const VetDashboard = () => {
       </div>
 
       {/* ===================== MODALES ===================== */}
-      <Modal show={modal?.tipo === 'solicitudes'} onHide={() => setModal(null)} centered size="lg">
-        <Modal.Header closeButton><Modal.Title>🔔 Solicitudes de cita pendientes</Modal.Title></Modal.Header>
-        <Modal.Body>
-          {solicitudes.length === 0 && <p className="text-muted mb-0">No hay solicitudes pendientes.</p>}
-          {solicitudes.map((c) => {
-            const m = mascotaDe(c.mascotaId);
-            const prob = conflicto(c.fecha, c.hora, c.id);
-            return (
-              <div key={c.id} className="border rounded-3 p-3 mb-2 d-flex justify-content-between align-items-center gap-2">
-                <div className="small"><b>{m.nombre}</b> ({m.tutor}) — {c.motivo}<br />{fmtFecha(c.fecha)} {fmtHora(c.hora)}{prob ? <div className="text-danger">⚠ {prob}</div> : <div className="text-success">✔ Horario libre</div>}</div>
-                <div className="d-flex gap-1">
-                  <Button size="sm" variant="success" className="rounded-pill" onClick={() => confirmarCita(c)}>Confirmar</Button>
-                  <Button size="sm" variant="outline-primary" className="rounded-pill" onClick={() => abrirReprogramar(c)}>Proponer otro</Button>
-                </div>
-              </div>
-            );
-          })}
-        </Modal.Body>
-      </Modal>
-
-      <Modal show={modal?.tipo === 'reprogramar'} onHide={() => setModal(null)} centered>
-        <Modal.Header closeButton><Modal.Title>Sugerir nuevo horario</Modal.Title></Modal.Header>
-        <Modal.Body>
-          {modal?.tipo === 'reprogramar' && (<>
-            <p className="small text-muted">Cita de <b>{mascotaDe(modal.cita.mascotaId).nombre}</b> Pendiente para {fmtFecha(modal.cita.fecha)} a las {fmtHora(modal.cita.hora)}. Ya cargamos el primer espacio libre de tu agenda.</p>
-            <Row className="g-2 mb-2">
-              <Col><Form.Label className="small fw-bold">Fecha</Form.Label><Form.Control type="date" min={HOY} value={formReprog.fecha} onChange={(e) => setFormReprog({ ...formReprog, fecha: e.target.value })} /></Col>
-              <Col><Form.Label className="small fw-bold">Hora</Form.Label><Form.Control type="time" value={formReprog.hora} onChange={(e) => setFormReprog({ ...formReprog, hora: e.target.value })} /></Col>
-            </Row>
-            {conflicto(formReprog.fecha, formReprog.hora, modal.cita.id) && <div className="small text-danger mb-2">⚠ {conflicto(formReprog.fecha, formReprog.hora, modal.cita.id)}</div>}
-            <Form.Label className="small fw-bold">Mensaje para el cliente</Form.Label>
-            <Form.Control as="textarea" rows={3} value={formReprog.mensaje} onChange={(e) => setFormReprog({ ...formReprog, mensaje: e.target.value })} />
-          </>)}
-        </Modal.Body>
-        <Modal.Footer>
-          <Button variant="outline-secondary" onClick={() => setModal(null)}>Cancelar</Button>
-          <Button variant="outline-danger" onClick={() => { actualizarCita(modal.cita.id, { estado: 'Pendiente', sugerencia: null }); setModal(null); mostrarNotificacion('info', 'Vuelta a pendiente sin alternativa.'); }}>Rechazar sin alternativa</Button>
-          <Button variant="primary" onClick={enviarSugerencia}>Enviar sugerencia</Button>
-        </Modal.Footer>
-      </Modal>
-
       <Modal show={modal?.tipo === 'finalizar'} onHide={() => setModal(null)} centered size="lg" scrollable>
         <Modal.Header closeButton><Modal.Title>Finalizar consulta — {modal?.cita && mascotaDe(modal.cita.mascotaId).nombre}</Modal.Title></Modal.Header>
         <Modal.Body>
           {modal?.tipo === 'finalizar' && (<Form>
             <Row className="g-2 mb-2">
               <Col md={3}><Form.Label className="small fw-bold">Peso (kg) *</Form.Label><Form.Control isInvalid={!!erroresForm.peso} value={formConsulta.peso} onChange={(e) => setFormConsulta({ ...formConsulta, peso: e.target.value })} /><Form.Control.Feedback type="invalid">{erroresForm.peso}</Form.Control.Feedback></Col>
-              <Col md={3}><Form.Label className="small fw-bold">Temp. (°C)</Form.Label><Form.Control value={formConsulta.temperatura} onChange={(e) => setFormConsulta({ ...formConsulta, temperatura: e.target.value })} /></Col>
+              <Col md={3}><Form.Label className="small fw-bold">Temp. (°C)</Form.Label><Form.Control isInvalid={!!erroresForm.temperatura} value={formConsulta.temperatura || ''} onChange={(e) => setFormConsulta({ ...formConsulta, temperatura: e.target.value })} /><Form.Control.Feedback type="invalid">{erroresForm.temperatura}</Form.Control.Feedback></Col>
               <Col md={6}><Form.Label className="small fw-bold">Próximo control</Form.Label><Form.Control type="date" min={HOY} value={formConsulta.proximoControl} onChange={(e) => setFormConsulta({ ...formConsulta, proximoControl: e.target.value })} /></Col>
             </Row>
             <Form.Label className="small fw-bold">Diagnóstico *</Form.Label>
@@ -937,8 +996,10 @@ export const VetDashboard = () => {
           </Form>)}
         </Modal.Body>
         <Modal.Footer>
-          <Button variant="outline-secondary" onClick={() => { setModal(null); setErroresForm({}); }}>Cancelar</Button>
-          <Button variant="success" onClick={guardarConsulta}>Guardar y finalizar</Button>
+          <Button variant="outline-secondary" onClick={() => { setModal(null); setFormConsulta({ ...CONSULTA_VACIA }); setErroresForm({}); }}>Cancelar</Button>
+          <Button variant="success" onClick={guardarConsulta} disabled={guardandoConsulta}>
+            {guardandoConsulta ? 'Guardando...' : 'Guardar y finalizar'}
+          </Button>
         </Modal.Footer>
       </Modal>
 

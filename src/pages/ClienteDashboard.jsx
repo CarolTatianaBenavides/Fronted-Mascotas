@@ -5,14 +5,17 @@ import Swal from "sweetalert2";
 import { citasApi } from "../services/citas.services";
 import { empleadosApi } from "../services/empleados.services";
 import { mascotasApi } from "../services/mascotas.services";
+import { consultasApi } from "../services/consultas.services";
+import { tratamientosApi } from "../services/tratamientos.services";
+import { pqrsApi } from "../services/pqrs.services";
+import { listarTodasLasPaginas } from "../services/paginacion.services";
 import { sedesApi } from "../services/sedes.services";
 import { serviciosApi } from "../services/servicios.services";
-import { clearAuthSession, MOCK_API_URL } from "../services/api.js";
+import { clearAuthSession } from "../services/api.js";
 
 /* =====================================================================
    CONFIGURACIÓN Y RUTAS
    ===================================================================== */
-const MOCK_API = MOCK_API_URL;
 const LOGO = "/public/logo.jpeg";
 const DOG_BANNER_IMG = "/Barra.jpeg";
 
@@ -155,6 +158,36 @@ const mapearCita = (cita) => ({
     : ""
 });
 
+const mapearConsultaCliente = (consulta) => ({
+  ...consulta,
+  id: String(consulta._id || consulta.id || ""),
+  mascotaId: String(consulta.mascota?._id || consulta.mascota || ""),
+  fecha: fechaLocal(consulta.fecha),
+  motivo: consulta.cita?.servicio?.nombre || consulta.cita?.observaciones || "Consulta general",
+});
+
+const mapearTratamientoCliente = (tratamiento) => {
+  const inicio = fechaLocal(tratamiento.inicio);
+  const duracionDias = Number(tratamiento.duracionDias || 0);
+  const fin = inicio && duracionDias
+    ? fechaLocal(new Date(`${inicio}T00:00:00`).getTime() + duracionDias * 86400000)
+    : "";
+
+  return {
+    ...tratamiento,
+    id: String(tratamiento._id || tratamiento.id || ""),
+    mascotaId: String(tratamiento.mascota?._id || tratamiento.mascota || ""),
+    fechaInicio: inicio,
+    fechaFin: fin,
+  };
+};
+
+const mapearPqrsCliente = (solicitud) => ({
+  ...solicitud,
+  id: String(solicitud._id || solicitud.id || ""),
+  fecha: fechaLocal(solicitud.fecha),
+});
+
 const badgeEstado = (estado = "") => {
   const e = norm(estado);
   if (e.includes("confirm")) return "success";
@@ -270,6 +303,7 @@ export default function ClienteDashboard() {
   const [formCita, setFormCita] = useState({ mascotaId: "", servicioId: "", sedeId: "", veterinarioId: "", fecha: "", hora: "", observaciones: "" });
   const [guardandoCita, setGuardandoCita] = useState(false);
   const [formPqrs, setFormPqrs] = useState({ tipo: "Petición", asunto: "", descripcion: "" });
+  const [guardandoPqrs, setGuardandoPqrs] = useState(false);
 
   useEffect(() => {
     const usuarioActual = leerUsuario();
@@ -285,20 +319,15 @@ export default function ClienteDashboard() {
   const cargarDatos = async () => {
     setCargando(true);
     try {
-      const getMock = async (recurso) => {
-        const respuesta = await fetch(`${MOCK_API}/${recurso}`);
-        if (!respuesta.ok) throw new Error(`No se pudo consultar ${recurso}`);
-        return respuesta.json();
-      };
       const [mascotasResponse, citasResponse, sedesResponse, serviciosResponse, veterinariosResponse, t, h, p] = await Promise.all([
         mascotasApi.list({ pagina: 1, limite: 100, activa: true }),
         citasApi.list({ pagina: 1, limite: 100 }),
         sedesApi.list({ pagina: 1, limite: 100, activa: true }),
         serviciosApi.list({ pagina: 1, limite: 100, estado: "activo" }),
         empleadosApi.listActiveVeterinarians(),
-        getMock("tratamientos").catch(() => []),
-        getMock("consultas").catch(() => []),
-        getMock("pqrs").catch(() => [])
+        listarTodasLasPaginas(tratamientosApi.list, "tratamientos"),
+        listarTodasLasPaginas(consultasApi.list, "consultas"),
+        listarTodasLasPaginas(pqrsApi.list, "solicitudes")
       ]);
       const mascotasRespuesta = mascotasResponse.data;
       const citasRespuesta = citasResponse.data;
@@ -319,9 +348,9 @@ export default function ClienteDashboard() {
       setSedes(sedesBackend);
       setServicios(serviciosBackend);
       setVeterinarios(veterinariosBackend);
-      setTratamientos(t.filter((x) => ids.has(String(x.mascotaId))));
-      setHistorial(h.filter((x) => ids.has(String(x.mascotaId))));
-      setPqrs(p.filter((x) => String(x.clienteId) === String(usuario.id)).sort((a,b) => new Date(b.fecha) - new Date(a.fecha)));
+      setTratamientos(t.map(mapearTratamientoCliente).filter((x) => ids.has(String(x.mascotaId))));
+      setHistorial(h.map(mapearConsultaCliente).filter((x) => ids.has(String(x.mascotaId))));
+      setPqrs(p.map(mapearPqrsCliente));
       setError("");
     } catch (error) {
       setError(error.message || "No fue posible conectar con el servidor.");
@@ -349,7 +378,7 @@ export default function ClienteDashboard() {
 
   const proxima = citasFuturas[0];
   const pendientes = citas.filter((c) => /programad|solicitad|pendient/i.test(c.estado || "")).length;
-  const tratActivos = tratamientos.filter((t) => !/finaliz|complet/i.test(String(t.estado || "")));
+  const tratActivos = tratamientos.filter((t) => !/finaliz|complet|suspend/i.test(String(t.estado || "")));
   const pqrsPendientesCount = pqrs.filter((p) => p.estado === "Pendiente" || p.estado === "En proceso").length;
   
   const perros = mascotas.filter((m) => /perro/i.test(m.especie)).length;
@@ -496,26 +525,27 @@ export default function ClienteDashboard() {
     
     if (!confirmacion.isConfirmed) return;
 
+    setGuardandoPqrs(true);
     try {
-      const nuevaPqrs = {
-        clienteId: usuario.id,
-        nombreCliente: usuario.nombre,
+      const respuesta = await pqrsApi.create({
         tipo: formPqrs.tipo,
         asunto: formPqrs.asunto,
         descripcion: formPqrs.descripcion,
-        fecha: hoyISO(),
-        estado: "Pendiente",
-        respuesta: ""
-      };
-      
-      const res = await fetch(`${MOCK_API}/pqrs`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(nuevaPqrs) });
-      if (!res.ok) throw new Error();
-      
+      });
+      const solicitud = respuesta.data?.data;
+      if (!solicitud) throw new Error("El servidor no devolvió la solicitud creada.");
+
+      setPqrs((actuales) =>
+        [mapearPqrsCliente(solicitud), ...actuales].sort((a, b) =>
+          String(b.fecha).localeCompare(String(a.fecha))
+        )
+      );
       mostrarNotificacion('success', 'PQRS enviada exitosamente. Te responderemos pronto.');
       setFormPqrs({ tipo: "Petición", asunto: "", descripcion: "" });
-      await cargarDatos();
-    } catch {
-      mostrarNotificacion('error', 'No se pudo enviar la PQRS.');
+    } catch (error) {
+      mostrarNotificacion('error', error.message || 'No se pudo enviar la PQRS.');
+    } finally {
+      setGuardandoPqrs(false);
     }
   };
 
@@ -899,7 +929,7 @@ export default function ClienteDashboard() {
                     <div className="od-card h-100">
                       <div className="d-flex justify-content-between align-items-start mb-2">
                         <h5 className="fw-bold text-dark mb-0">💊 {t.nombre || t.medicamento || "Tratamiento"}</h5>
-                        <span className={`badge bg-${/finaliz|complet/i.test(t.estado || "") ? "secondary" : "success"} rounded-pill`}>{t.estado || "En seguimiento"}</span>
+                        <span className={`badge bg-${/finaliz|complet|suspend/i.test(t.estado || "") ? "secondary" : "success"} rounded-pill`}>{t.estado || "En seguimiento"}</span>
                       </div>
                       <p className="mb-1" style={{ fontSize: "0.9rem" }}><strong>Mascota:</strong> {nombreMascota(t.mascotaId)}</p>
                       <p className="mb-1" style={{ fontSize: "0.9rem" }}><strong>Dosis / Indicaciones:</strong> {t.indicaciones || t.dosis || "Sin detalles"}</p>
@@ -962,8 +992,8 @@ export default function ClienteDashboard() {
                         required 
                       ></textarea>
                     </div>
-                    <button type="submit" className="btn-primary-custom w-100 rounded-pill fw-bold">
-                      Enviar Solicitud
+                    <button type="submit" className="btn-primary-custom w-100 rounded-pill fw-bold" disabled={guardandoPqrs}>
+                      {guardandoPqrs ? "Enviando..." : "Enviar Solicitud"}
                     </button>
                   </form>
                 </Card>

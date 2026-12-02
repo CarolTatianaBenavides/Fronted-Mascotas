@@ -4,6 +4,8 @@ import { useNavigate } from 'react-router-dom';
 import Swal from 'sweetalert2';
 import { clearAuthSession, MOCK_API_URL } from '../services/api.js';
 import { citasApi } from '../services/citas.services.js';
+import { pqrsApi } from '../services/pqrs.services.js';
+import { listarTodasLasPaginas } from '../services/paginacion.services.js';
 
 const API_URL = MOCK_API_URL;
 const ESTADOS_CITA = {
@@ -50,6 +52,17 @@ const mapearCita = (cita) => {
     veterinario: nombreVeterinario || 'Veterinario',
     sedeNombre: cita.sede?.nombre || 'Sede',
     estado: ESTADOS_CITA[cita.estado] || cita.estado || 'Pendiente'
+  };
+};
+
+const mapearPqrsRecepcion = (solicitud) => {
+  const fecha = new Date(solicitud.fecha);
+  return {
+    ...solicitud,
+    id: String(solicitud._id || solicitud.id || ''),
+    fecha: Number.isNaN(fecha.getTime())
+      ? '—'
+      : `${fecha.getFullYear()}-${String(fecha.getMonth() + 1).padStart(2, '0')}-${String(fecha.getDate()).padStart(2, '0')}`,
   };
 };
 
@@ -240,6 +253,7 @@ export const RecepcionDashboard = () => {
   const [consultasRecepcion, setConsultasRecepcion] = useState([]);
   const [pqrs, setPqrs] = useState([]); // 👈 NUEVO ESTADO PARA PQRS
   const [cargando, setCargando] = useState(true);
+  const [guardandoPqrs, setGuardandoPqrs] = useState(false);
 
   // Estados para el Modal de Gestión de PQRS
   const [pqrsSeleccionada, setPqrsSeleccionada] = useState(null);
@@ -254,13 +268,13 @@ export const RecepcionDashboard = () => {
           api.get('mascotas'),
           api.get('pagos'),
           api.get('consultas_recepcion'),
-          api.get('pqrs')
+          listarTodasLasPaginas(pqrsApi.list, 'solicitudes')
         ]);
         setCitas(citasData);
         setMascotas(mascotasData);
         setPagos(pagosData);
         setConsultasRecepcion(consultasData);
-        setPqrs(pqrsData.sort((a, b) => new Date(b.fecha) - new Date(a.fecha))); // Ordenar por fecha descendente
+        setPqrs(pqrsData.map(mapearPqrsRecepcion));
       } catch (error) {
         console.error(error);
         mostrarNotificacion('error', 'Error al cargar datos del servidor');
@@ -422,16 +436,30 @@ export const RecepcionDashboard = () => {
   };
 
   const guardarGestionPqrs = async () => {
+    if (formRespuesta.estado === 'Resuelto' && !formRespuesta.respuesta.trim()) {
+      mostrarNotificacion('warning', 'Debes escribir una respuesta antes de resolver la PQRS.');
+      return;
+    }
+
+    setGuardandoPqrs(true);
     try {
-      await api.patch('pqrs', pqrsSeleccionada.id, {
+      const resultado = await pqrsApi.update(pqrsSeleccionada.id, {
         estado: formRespuesta.estado,
         respuesta: formRespuesta.respuesta
       });
-      setPqrs(prev => prev.map(p => p.id === pqrsSeleccionada.id ? { ...p, ...formRespuesta } : p));
+      const solicitudActualizada = resultado.data?.data;
+      if (!solicitudActualizada) {
+        throw new Error('El servidor no devolvió la PQRS actualizada.');
+      }
+      setPqrs(prev => prev.map(p =>
+        p.id === pqrsSeleccionada.id ? mapearPqrsRecepcion(solicitudActualizada) : p
+      ));
       setPqrsSeleccionada(null);
       mostrarNotificacion('success', 'PQRS actualizada correctamente');
-    } catch {
-      mostrarNotificacion('error', 'No se pudo actualizar la PQRS');
+    } catch (error) {
+      mostrarNotificacion('error', error.message || 'No se pudo actualizar la PQRS');
+    } finally {
+      setGuardandoPqrs(false);
     }
   };
 
@@ -697,8 +725,8 @@ export const RecepcionDashboard = () => {
                               </Badge>
                             </td>
                             <td>
-                              <Button size="sm" variant="outline-primary" className="rounded-pill" onClick={() => abrirGestionPqrs(p)}>
-                                Gestionar
+                              <Button size="sm" variant="outline-primary" className="rounded-pill" onClick={() => abrirGestionPqrs(p)} disabled={p.estado === 'Resuelto'}>
+                                {p.estado === 'Resuelto' ? 'Resuelta' : 'Gestionar'}
                               </Button>
                             </td>
                           </tr>
@@ -778,12 +806,15 @@ export const RecepcionDashboard = () => {
                 value={formRespuesta.respuesta} 
                 onChange={(e) => setFormRespuesta({...formRespuesta, respuesta: e.target.value})}
                 placeholder="Escribe aquí la respuesta o solución dada al cliente..."
+                required={formRespuesta.estado === 'Resuelto'}
               />
             </Form.Group>
           </Modal.Body>
           <Modal.Footer>
             <Button variant="secondary" onClick={() => setPqrsSeleccionada(null)}>Cancelar</Button>
-            <Button variant="primary" onClick={guardarGestionPqrs}>Guardar Cambios</Button>
+            <Button variant="primary" onClick={guardarGestionPqrs} disabled={guardandoPqrs}>
+              {guardandoPqrs ? 'Guardando...' : 'Guardar Cambios'}
+            </Button>
           </Modal.Footer>
         </Modal>
       )}
