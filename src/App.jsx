@@ -1,39 +1,51 @@
+import { useEffect } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { LandingPage } from './pages/LandingPage';
 import { Hospitalizacion } from './pages/Hospitalizacion';
 import { Login } from './pages/Login';
+import { ResetPassword } from './pages/ResetPassword';
 import { Register } from './pages/Register';
 import { Contacto } from './pages/Contacto';
 import { VetDashboard } from './pages/VetDashboard';
 import { AdminDashboard } from './pages/AdminDashboard';
 import { RecepcionDashboard } from './pages/RecepcionDashboard';
 import ClienteDashboard from './pages/ClienteDashboard';
-import { TOKEN_STORAGE_KEY } from './services/api';
+import { startTokenRenewal, TOKEN_STORAGE_KEY } from './services/api.js';
 
-function RutaProtegida({ roles, children }) {
-  const token = localStorage.getItem(TOKEN_STORAGE_KEY);
-  let usuario;
+const normalizarRol = (rol) => {
+  const clave = String(rol || '').toUpperCase();
+  const roles = {
+    ADMIN: 'admin',
+    ADMINISTRADOR: 'admin',
+    CLIENTE: 'cliente',
+    RECEPCIONISTA: 'recepcionista',
+    VETERINARIO: 'veterinario'
+  };
+  return roles[clave] || String(rol || '').toLowerCase();
+};
+
+function leerUsuario() {
+  const usuarioGuardado = localStorage.getItem('usuario');
+  if (!usuarioGuardado) return null;
 
   try {
-    usuario = JSON.parse(localStorage.getItem('usuario') || 'null');
+    const usuario = JSON.parse(usuarioGuardado);
+    if (!usuario || typeof usuario !== 'object' || !usuario.rol) return null;
+    return { ...usuario, rol: normalizarRol(usuario.rol) };
   } catch {
-    return <Navigate to="/login" replace />;
+    return null;
   }
+}
+
+function RutaProtegida({ roles, children }) {
+  const usuario = leerUsuario();
+  const token = localStorage.getItem(TOKEN_STORAGE_KEY);
 
   if (!usuario || !token) {
     return <Navigate to="/login" replace />;
   }
 
-  const rolUsuario = String(usuario.rol || usuario.role || '').trim().toUpperCase();
-  const rolesNormalizados = {
-    ADMIN: 'admin',
-    ADMINISTRADOR: 'admin',
-    CLIENTE: 'cliente',
-    CUSTOMER: 'cliente',
-    RECEPCIONISTA: 'recepcionista',
-    VETERINARIO: 'veterinario',
-  };
-  const rol = rolesNormalizados[rolUsuario];
+  const rol = normalizarRol(usuario.rol || usuario.role);
 
   if (roles && !roles.includes(rol)) {
     const rutasPorRol = {
@@ -42,19 +54,24 @@ function RutaProtegida({ roles, children }) {
       recepcionista: '/recepcion',
       veterinario: '/veterinario'
     };
-    return <Navigate to={rutasPorRol[usuario.rol] || '/'} replace />;
+    return <Navigate to={rutasPorRol[rol] || '/'} replace />;
   }
 
   return children;
 }
 
 export default function App() {
+  useEffect(() => {
+    startTokenRenewal();
+  }, []);
+
   return (
     <Router>
       <Routes>
         <Route path="/" element={<LandingPage />} />
         <Route path="/hospitalizacion" element={<Hospitalizacion />} />
         <Route path="/login" element={<Login />} />
+        <Route path="/restablecer-contrasena" element={<ResetPassword />} />
         <Route path="/registro" element={<Register />} />
         <Route path="/contacto" element={<Contacto />} />
         <Route path="/veterinario" element={<RutaProtegida roles={['veterinario']}><VetDashboard /></RutaProtegida>} />

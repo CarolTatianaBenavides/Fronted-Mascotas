@@ -2,8 +2,95 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { Row, Col, Card, Table, Button, Badge, Form, Modal } from 'react-bootstrap';
 import { useNavigate } from 'react-router-dom';
 import Swal from 'sweetalert2';
+import { clearAuthSession, MOCK_API_URL } from '../services/api.js';
+import { citasApi } from '../services/citas.services.js';
+import { mascotasApi } from '../services/mascotas.services.js';
+import { esSolicitudHistoriaClinica, pqrsApi } from '../services/pqrs.services.js';
+import { listarTodasLasPaginas } from '../services/paginacion.services.js';
 
-const API_URL = 'http://localhost:3001';
+const API_URL = MOCK_API_URL;
+const ESTADOS_CITA = {
+  PROGRAMADA: 'Pendiente',
+  CONFIRMADA: 'Confirmada',
+  CANCELADA: 'Cancelada',
+  ATENDIDA: 'Atendida',
+  NO_ASISTIO: 'No asistió'
+};
+
+const mapearCita = (cita) => {
+  const mascota = cita.mascota && typeof cita.mascota === 'object' ? cita.mascota : {};
+  const cliente = cita.cliente && typeof cita.cliente === 'object' ? cita.cliente : {};
+  const usuarioCliente = cliente.usuario && typeof cliente.usuario === 'object'
+    ? cliente.usuario
+    : {};
+  const empleado = cita.empleado && typeof cita.empleado === 'object' ? cita.empleado : {};
+  const usuarioEmpleado = empleado.usuario && typeof empleado.usuario === 'object'
+    ? empleado.usuario
+    : {};
+  const fechaInicio = new Date(cita.fechaInicio);
+  const nombreDueno = [usuarioCliente.nombres, usuarioCliente.apellidos]
+    .filter(Boolean)
+    .join(' ')
+    .trim();
+  const nombreVeterinario = [usuarioEmpleado.nombres, usuarioEmpleado.apellidos]
+    .filter(Boolean)
+    .join(' ')
+    .trim();
+
+  return {
+    id: String(cita._id || cita.id || ''),
+    mascotaId: String(mascota._id || cita.mascota || ''),
+    paciente: mascota.nombre || 'Desconocido',
+    especie: mascota.especie || '',
+    dueno: nombreDueno || 'Desconocido',
+    fecha: Number.isNaN(fechaInicio.getTime())
+      ? ''
+      : `${fechaInicio.getFullYear()}-${String(fechaInicio.getMonth() + 1).padStart(2, '0')}-${String(fechaInicio.getDate()).padStart(2, '0')}`,
+    hora: Number.isNaN(fechaInicio.getTime())
+      ? ''
+      : `${String(fechaInicio.getHours()).padStart(2, '0')}:${String(fechaInicio.getMinutes()).padStart(2, '0')}`,
+    motivo: cita.servicio?.nombre || cita.observaciones || 'Consulta general',
+    veterinario: nombreVeterinario || 'Veterinario',
+    sedeNombre: cita.sede?.nombre || 'Sede',
+    estado: ESTADOS_CITA[cita.estado] || cita.estado || 'Pendiente'
+  };
+};
+
+const mapearPqrsRecepcion = (solicitud) => {
+  const fecha = new Date(solicitud.fecha);
+  return {
+    ...solicitud,
+    id: String(solicitud._id || solicitud.id || ''),
+    fecha: Number.isNaN(fecha.getTime())
+      ? '—'
+      : `${fecha.getFullYear()}-${String(fecha.getMonth() + 1).padStart(2, '0')}-${String(fecha.getDate()).padStart(2, '0')}`,
+  };
+};
+
+const obtenerTodasLasCitas = async () => {
+  const primeraRespuesta = await citasApi.list({ pagina: 1, limite: 100 });
+  const primeraPagina = primeraRespuesta.data?.data;
+  if (!Array.isArray(primeraPagina?.citas)) {
+    throw new Error('El backend devolvió un formato de citas inesperado.');
+  }
+
+  const totalPaginas = Number(primeraPagina.totalPaginas);
+  const paginasRestantes = Number.isInteger(totalPaginas) && totalPaginas > 1
+    ? Array.from({ length: totalPaginas - 1 }, (_, indice) => indice + 2)
+    : [];
+  const respuestasRestantes = await Promise.all(
+    paginasRestantes.map((pagina) => citasApi.list({ pagina, limite: 100 }))
+  );
+  const citasRestantes = respuestasRestantes.flatMap((respuesta) => {
+    const citasPagina = respuesta.data?.data?.citas;
+    if (!Array.isArray(citasPagina)) {
+      throw new Error('El backend devolvió un formato de citas inesperado.');
+    }
+    return citasPagina;
+  });
+
+  return [...primeraPagina.citas, ...citasRestantes].map(mapearCita);
+};
 
 /* ===================== API HELPERS ===================== */
 const api = {
@@ -167,23 +254,35 @@ export const RecepcionDashboard = () => {
   const [consultasRecepcion, setConsultasRecepcion] = useState([]);
   const [pqrs, setPqrs] = useState([]); // 👈 NUEVO ESTADO PARA PQRS
   const [cargando, setCargando] = useState(true);
+  const [guardandoPqrs, setGuardandoPqrs] = useState(false);
+  const [mascotasHistoriaClinica, setMascotasHistoriaClinica] = useState([]);
+  const [cargandoMascotasHistoria, setCargandoMascotasHistoria] = useState(false);
+  const [errorMascotasHistoria, setErrorMascotasHistoria] = useState('');
 
   // Estados para el Modal de Gestión de PQRS
   const [pqrsSeleccionada, setPqrsSeleccionada] = useState(null);
-  const [formRespuesta, setFormRespuesta] = useState({ estado: 'Pendiente', respuesta: '' });
+  const [formRespuesta, setFormRespuesta] = useState({
+    estado: 'Pendiente',
+    respuesta: '',
+    mascotaHistoriaClinica: '',
+  });
 
   // 1. Cargar datos reales de la base de datos
   useEffect(() => {
     const cargarDatos = async () => {
       try {
         const [citasData, mascotasData, pagosData, consultasData, pqrsData] = await Promise.all([
-          api.get('citas'), api.get('mascotas'), api.get('pagos'), api.get('consultas_recepcion'), api.get('pqrs')
+          obtenerTodasLasCitas(),
+          api.get('mascotas'),
+          api.get('pagos'),
+          api.get('consultas_recepcion'),
+          listarTodasLasPaginas(pqrsApi.list, 'solicitudes')
         ]);
         setCitas(citasData);
         setMascotas(mascotasData);
         setPagos(pagosData);
         setConsultasRecepcion(consultasData);
-        setPqrs(pqrsData.sort((a, b) => new Date(b.fecha) - new Date(a.fecha))); // Ordenar por fecha descendente
+        setPqrs(pqrsData.map(mapearPqrsRecepcion));
       } catch (error) {
         console.error(error);
         mostrarNotificacion('error', 'Error al cargar datos del servidor');
@@ -200,9 +299,9 @@ export const RecepcionDashboard = () => {
       const mascota = mascotas.find(m => String(m.id) === String(c.mascotaId)) || {};
       return {
         ...c,
-        paciente: mascota.nombre || 'Desconocido',
-        dueno: mascota.tutor || 'Desconocido',
-        rol: c.rol || 'Veterinario'
+        paciente: c.paciente || mascota.nombre || 'Desconocido',
+        dueno: c.dueno || mascota.tutor || 'Desconocido',
+        veterinario: c.veterinario || 'Veterinario'
       };
     });
   }, [citas, mascotas]);
@@ -217,34 +316,53 @@ export const RecepcionDashboard = () => {
   );
 
   // 3. ACCIONES FUNCIONALES
-  const actualizarEstadoCita = async (id, nuevoEstado, mensajeExito) => {
-    try {
-      await api.patch('citas', id, { estado: nuevoEstado });
-      setCitas(prev => prev.map(c => c.id === id ? { ...c, estado: nuevoEstado } : c));
-      mostrarNotificacion('success', mensajeExito);
-    } catch {
-      mostrarNotificacion('error', 'No se pudo actualizar la cita');
+  const actualizarCitaEnLista = (respuesta) => {
+    const citaActualizada = respuesta.data?.data;
+    if (!citaActualizada || typeof citaActualizada !== 'object') {
+      throw new Error('El backend no devolvió la cita actualizada.');
     }
+
+    const citaMapeada = mapearCita(citaActualizada);
+    setCitas((prev) => prev.map((cita) => (
+      cita.id === citaMapeada.id ? citaMapeada : cita
+    )));
   };
 
-  const confirmarLlegada = (cita) => {
-    Swal.fire({
+  const confirmarLlegada = async (cita) => {
+    const resultado = await Swal.fire({
       title: 'Confirmar llegada', text: `¿Confirmar la llegada de ${cita.paciente}?`, icon: 'question',
       showCancelButton: true, confirmButtonColor: '#10b981', cancelButtonColor: '#64748b',
       confirmButtonText: 'Sí, confirmar', cancelButtonText: 'Cancelar'
-    }).then((result) => {
-      if (result.isConfirmed) actualizarEstadoCita(cita.id, 'Confirmada', `Llegada de ${cita.paciente} confirmada`);
     });
+    if (!resultado.isConfirmed) return;
+
+    try {
+      const respuesta = await citasApi.update(cita.id, { estado: 'CONFIRMADA' });
+      actualizarCitaEnLista(respuesta);
+      mostrarNotificacion('success', `Llegada de ${cita.paciente} confirmada`);
+    } catch (error) {
+      mostrarNotificacion('error', error.message || 'No se pudo confirmar la cita.');
+    }
   };
 
-  const cancelarCita = (cita) => {
-    Swal.fire({
+  const cancelarCita = async (cita) => {
+    const resultado = await Swal.fire({
       title: 'Cancelar cita', text: `¿Estás seguro de cancelar la cita de ${cita.paciente}?`, icon: 'warning',
       showCancelButton: true, confirmButtonColor: '#ef4444', cancelButtonColor: '#64748b',
       confirmButtonText: 'Sí, cancelar', cancelButtonText: 'No, mantener'
-    }).then((result) => {
-      if (result.isConfirmed) actualizarEstadoCita(cita.id, 'Cancelada', `Cita de ${cita.paciente} cancelada`);
     });
+    if (!resultado.isConfirmed) return;
+
+    try {
+      const respuesta = await citasApi.cancel(
+        cita.id,
+        'Cancelada por Recepción desde el panel'
+      );
+      actualizarCitaEnLista(respuesta);
+      mostrarNotificacion('success', `Cita de ${cita.paciente} cancelada`);
+    } catch (error) {
+      mostrarNotificacion('error', error.message || 'No se pudo cancelar la cita.');
+    }
   };
 
   const reprogramarCita = (cita) => {
@@ -260,12 +378,23 @@ export const RecepcionDashboard = () => {
         return { fecha, hora };
       }
     }).then(async (result) => {
-      if (result.isConfirmed) {
-        try {
-          await api.patch('citas', cita.id, { fecha: result.value.fecha, hora: result.value.hora, estado: 'Confirmada' });
-          setCitas(prev => prev.map(c => c.id === cita.id ? { ...c, ...result.value, estado: 'Confirmada' } : c));
-          mostrarNotificacion('success', `Cita de ${cita.paciente} reprogramada`);
-        } catch { mostrarNotificacion('error', 'No se pudo reprogramar la cita'); }
+      if (!result.isConfirmed) return;
+
+      const fechaInicio = new Date(`${result.value.fecha}T${result.value.hora}:00`);
+      if (Number.isNaN(fechaInicio.getTime())) {
+        mostrarNotificacion('error', 'La fecha u hora seleccionada no es válida.');
+        return;
+      }
+
+      try {
+        const respuesta = await citasApi.update(cita.id, {
+          fechaInicio: fechaInicio.toISOString(),
+          estado: 'CONFIRMADA'
+        });
+        actualizarCitaEnLista(respuesta);
+        mostrarNotificacion('success', `Cita de ${cita.paciente} reprogramada`);
+      } catch (error) {
+        mostrarNotificacion('error', error.message || 'No se pudo reprogramar la cita.');
       }
     });
   };
@@ -309,22 +438,68 @@ export const RecepcionDashboard = () => {
   };
 
   // 👈 FUNCIONES DE GESTIÓN DE PQRS
-  const abrirGestionPqrs = (p) => {
+  const abrirGestionPqrs = async (p) => {
     setPqrsSeleccionada(p);
-    setFormRespuesta({ estado: p.estado, respuesta: p.respuesta || '' });
+    setFormRespuesta({
+      estado: p.estado,
+      respuesta: p.respuesta || '',
+      mascotaHistoriaClinica: p.mascotaHistoriaClinica?.id || '',
+    });
+    setMascotasHistoriaClinica([]);
+    setErrorMascotasHistoria('');
+    if (!esSolicitudHistoriaClinica(p) || p.mascotaHistoriaClinica?.id) return;
+
+    setCargandoMascotasHistoria(true);
+    try {
+      const listaMascotas = await listarTodasLasPaginas(
+        (params) => mascotasApi.list({ ...params, cliente: p.clienteId }),
+        'mascotas'
+      );
+      setMascotasHistoriaClinica(listaMascotas);
+      if (listaMascotas.length === 0) {
+        setErrorMascotasHistoria('El cliente no tiene mascotas disponibles para adjuntar su historia clínica.');
+      }
+    } catch (error) {
+      setErrorMascotasHistoria(error.message || 'No se pudieron cargar las mascotas del cliente.');
+    } finally {
+      setCargandoMascotasHistoria(false);
+    }
   };
 
   const guardarGestionPqrs = async () => {
+    if (formRespuesta.estado === 'Resuelto' && !formRespuesta.respuesta.trim()) {
+      mostrarNotificacion('warning', 'Debes escribir una respuesta antes de resolver la PQRS.');
+      return;
+    }
+    const adjuntarHistoriaClinica =
+      formRespuesta.estado === 'Resuelto' && esSolicitudHistoriaClinica(pqrsSeleccionada);
+    const mascotaHistoriaClinica =
+      formRespuesta.mascotaHistoriaClinica || pqrsSeleccionada.mascotaHistoriaClinica?.id;
+    if (adjuntarHistoriaClinica && !mascotaHistoriaClinica) {
+      mostrarNotificacion('warning', 'Selecciona la mascota antes de resolver y adjuntar la historia clínica.');
+      return;
+    }
+
+    setGuardandoPqrs(true);
     try {
-      await api.patch('pqrs', pqrsSeleccionada.id, {
+      const resultado = await pqrsApi.update(pqrsSeleccionada.id, {
         estado: formRespuesta.estado,
-        respuesta: formRespuesta.respuesta
+        respuesta: formRespuesta.respuesta,
+        ...(adjuntarHistoriaClinica ? { mascotaHistoriaClinica } : {}),
       });
-      setPqrs(prev => prev.map(p => p.id === pqrsSeleccionada.id ? { ...p, ...formRespuesta } : p));
+      const solicitudActualizada = resultado.data?.data;
+      if (!solicitudActualizada) {
+        throw new Error('El servidor no devolvió la PQRS actualizada.');
+      }
+      setPqrs(prev => prev.map(p =>
+        p.id === pqrsSeleccionada.id ? mapearPqrsRecepcion(solicitudActualizada) : p
+      ));
       setPqrsSeleccionada(null);
       mostrarNotificacion('success', 'PQRS actualizada correctamente');
-    } catch {
-      mostrarNotificacion('error', 'No se pudo actualizar la PQRS');
+    } catch (error) {
+      mostrarNotificacion('error', error.message || 'No se pudo actualizar la PQRS');
+    } finally {
+      setGuardandoPqrs(false);
     }
   };
 
@@ -334,7 +509,10 @@ export const RecepcionDashboard = () => {
       showCancelButton: true, confirmButtonColor: '#ef4444', cancelButtonColor: '#94a3b8',
       confirmButtonText: 'Sí, salir', cancelButtonText: 'Cancelar'
     }).then((result) => {
-      if (result.isConfirmed) navigate('/login');
+      if (result.isConfirmed) {
+        clearAuthSession();
+        navigate('/login');
+      }
     });
   };
 
@@ -405,12 +583,12 @@ export const RecepcionDashboard = () => {
                         <div className="d-flex align-items-center gap-3">
                           <div className="rounded-circle border border-primary border-2 p-1" style={{ width: '50px', height: '50px', background: '#e0f2fe' }}>
                             <div className="w-100 h-100 rounded-circle d-flex align-items-center justify-content-center" style={{ fontSize: '1.5rem' }}>
-                              {citaActiva.paciente.toLowerCase().includes('gato') || mascotas.find(m=>String(m.id)===String(citaActiva.mascotaId))?.especie?.includes('Gato') ? '🐱' : '🐕'}
+                              {String(citaActiva.especie).toUpperCase() === 'GATO' ? '🐱' : '🐕'}
                             </div>
                           </div>
                           <div>
                             <h5 className="fw-bold text-primary mb-0">{citaActiva.paciente}</h5>
-                            <small className="text-muted">Dueño: {citaActiva.dueno} | 📍 Sede Principal</small>
+                            <small className="text-muted">Dueño: {citaActiva.dueno} | 📍 {citaActiva.sedeNombre}</small>
                           </div>
                         </div>
                         <Badge bg={citaActiva.estado === 'Confirmada' ? 'success' : 'warning'} className="rounded-pill px-3 py-2">
@@ -418,9 +596,9 @@ export const RecepcionDashboard = () => {
                         </Badge>
                       </div>
                       <div className="d-flex gap-2 mt-3">
-                        <Button variant="success" className="rounded-pill fw-bold flex-grow-1 border-0 py-2" onClick={() => confirmarLlegada(citaActiva)}>Confirmar Llegada</Button>
-                        <Button variant="danger" className="rounded-pill fw-bold flex-grow-1 border-0 py-2" onClick={() => cancelarCita(citaActiva)}>Cancelar Cita</Button>
-                        <Button variant="warning" className="rounded-pill fw-bold flex-grow-1 border-0 text-white py-2" onClick={() => reprogramarCita(citaActiva)}>Reprogramar</Button>
+                        <Button variant="success" className="rounded-pill fw-bold flex-grow-1 border-0 py-2" disabled={!['Pendiente', 'Confirmada'].includes(citaActiva.estado)} onClick={() => confirmarLlegada(citaActiva)}>Confirmar Llegada</Button>
+                        <Button variant="danger" className="rounded-pill fw-bold flex-grow-1 border-0 py-2" disabled={!['Pendiente', 'Confirmada'].includes(citaActiva.estado)} onClick={() => cancelarCita(citaActiva)}>Cancelar Cita</Button>
+                        <Button variant="warning" className="rounded-pill fw-bold flex-grow-1 border-0 text-white py-2" disabled={!['Pendiente', 'Confirmada'].includes(citaActiva.estado)} onClick={() => reprogramarCita(citaActiva)}>Reprogramar</Button>
                       </div>
                     </>
                   ) : (
@@ -465,8 +643,8 @@ export const RecepcionDashboard = () => {
                       <td>{c.motivo || c.servicio || 'N/A'}</td>
                       <td><Badge bg={c.estado === 'Confirmada' || c.estado === 'Atendida' ? 'success' : c.estado === 'Cancelada' ? 'danger' : 'warning'} className="rounded-pill px-3 py-1">{c.estado}</Badge></td>
                       <td>
-                        <Button size="sm" variant="outline-primary" className="rounded-pill me-1" onClick={() => confirmarLlegada(c)} title="Confirmar">✓</Button>
-                        <Button size="sm" variant="outline-warning" className="rounded-pill" onClick={() => reprogramarCita(c)} title="Reprogramar">↻</Button>
+                        <Button size="sm" variant="outline-primary" className="rounded-pill me-1" disabled={!['Pendiente', 'Confirmada'].includes(c.estado)} onClick={() => confirmarLlegada(c)} title="Confirmar">✓</Button>
+                        <Button size="sm" variant="outline-warning" className="rounded-pill" disabled={!['Pendiente', 'Confirmada'].includes(c.estado)} onClick={() => reprogramarCita(c)} title="Reprogramar">↻</Button>
                       </td>
                     </tr>
                   ))}
@@ -488,7 +666,7 @@ export const RecepcionDashboard = () => {
                   {citasConDetalles.map((c) => (
                     <tr key={c.id}>
                       <td>{c.fecha}</td><td>{c.hora}</td><td className="fw-bold">{c.paciente}</td><td>{c.dueno}</td>
-                      <td>{c.motivo || 'N/A'}</td><td>{c.rol}</td>
+                      <td>{c.motivo || 'N/A'}</td><td>{c.veterinario}</td>
                       <td><Badge bg={c.estado === 'Confirmada' ? 'success' : c.estado === 'Cancelada' ? 'danger' : 'warning'} className="rounded-pill">{c.estado}</Badge></td>
                     </tr>
                   ))}
@@ -569,11 +747,11 @@ export const RecepcionDashboard = () => {
                   </div>
                   <Table responsive hover className="align-middle">
                     <thead>
-                      <tr><th>Fecha</th><th>Cliente</th><th>Tipo</th><th>Asunto</th><th>Estado</th><th>Acciones</th></tr>
+                      <tr><th>Fecha</th><th>Cliente</th><th>Tipo</th><th>Asunto</th><th>Historia clínica</th><th>Estado</th><th>Acciones</th></tr>
                     </thead>
                     <tbody>
                       {pqrs.length === 0 ? (
-                        <tr><td colSpan="6" className="text-center text-muted py-3">No hay PQRS registradas aún.</td></tr>
+                        <tr><td colSpan="7" className="text-center text-muted py-3">No hay PQRS registradas aún.</td></tr>
                       ) : (
                         pqrs.map((p) => (
                           <tr key={p.id}>
@@ -582,13 +760,22 @@ export const RecepcionDashboard = () => {
                             <td><span className="od-chip">{p.tipo}</span></td>
                             <td>{p.asunto}</td>
                             <td>
+                              {esSolicitudHistoriaClinica(p) ? (
+                                <Badge bg="secondary">
+                                  {p.mascotaHistoriaClinica?.nombre
+                                    ? `Solicitada · ${p.mascotaHistoriaClinica.nombre}`
+                                    : 'Solicitada'}
+                                </Badge>
+                              ) : '—'}
+                            </td>
+                            <td>
                               <Badge bg={p.estado === 'Resuelto' ? 'success' : p.estado === 'En proceso' ? 'info' : 'warning'} className="rounded-pill px-3 py-1">
                                 {p.estado}
                               </Badge>
                             </td>
                             <td>
-                              <Button size="sm" variant="outline-primary" className="rounded-pill" onClick={() => abrirGestionPqrs(p)}>
-                                Gestionar
+                              <Button size="sm" variant="outline-primary" className="rounded-pill" onClick={() => abrirGestionPqrs(p)} disabled={p.estado === 'Resuelto'}>
+                                {p.estado === 'Resuelto' ? 'Resuelta' : 'Gestionar'}
                               </Button>
                             </td>
                           </tr>
@@ -652,6 +839,41 @@ export const RecepcionDashboard = () => {
               <strong>Asunto:</strong> {pqrsSeleccionada.asunto}<br/>
               <strong>Descripción:</strong> {pqrsSeleccionada.descripcion}
             </div>
+            {esSolicitudHistoriaClinica(pqrsSeleccionada) && (
+              <Form.Group className="mb-3">
+                <Form.Label>Adjuntar historia clínica</Form.Label>
+                {pqrsSeleccionada.mascotaHistoriaClinica?.id ? (
+                  <Form.Control
+                    value={`${pqrsSeleccionada.mascotaHistoriaClinica.nombre} - ${pqrsSeleccionada.mascotaHistoriaClinica.especie}`}
+                    readOnly
+                  />
+                ) : (
+                  <>
+                    <Form.Select
+                      value={formRespuesta.mascotaHistoriaClinica}
+                      onChange={(e) => setFormRespuesta({
+                        ...formRespuesta,
+                        mascotaHistoriaClinica: e.target.value,
+                      })}
+                      disabled={cargandoMascotasHistoria || mascotasHistoriaClinica.length === 0}
+                      required={formRespuesta.estado === 'Resuelto'}
+                    >
+                      <option value="">
+                        {cargandoMascotasHistoria ? 'Cargando mascotas...' : 'Selecciona la mascota'}
+                      </option>
+                      {mascotasHistoriaClinica.map((mascota) => (
+                        <option key={mascota._id} value={mascota._id}>
+                          {mascota.nombre} - {mascota.especie}
+                        </option>
+                      ))}
+                    </Form.Select>
+                    {errorMascotasHistoria && (
+                      <Form.Text className="text-danger">{errorMascotasHistoria}</Form.Text>
+                    )}
+                  </>
+                )}
+              </Form.Group>
+            )}
             <Form.Group className="mb-3">
               <Form.Label>Estado</Form.Label>
               <Form.Select value={formRespuesta.estado} onChange={(e) => setFormRespuesta({...formRespuesta, estado: e.target.value})}>
@@ -668,12 +890,15 @@ export const RecepcionDashboard = () => {
                 value={formRespuesta.respuesta} 
                 onChange={(e) => setFormRespuesta({...formRespuesta, respuesta: e.target.value})}
                 placeholder="Escribe aquí la respuesta o solución dada al cliente..."
+                required={formRespuesta.estado === 'Resuelto'}
               />
             </Form.Group>
           </Modal.Body>
           <Modal.Footer>
             <Button variant="secondary" onClick={() => setPqrsSeleccionada(null)}>Cancelar</Button>
-            <Button variant="primary" onClick={guardarGestionPqrs}>Guardar Cambios</Button>
+            <Button variant="primary" onClick={guardarGestionPqrs} disabled={guardandoPqrs}>
+              {guardandoPqrs ? 'Guardando...' : 'Guardar Cambios'}
+            </Button>
           </Modal.Footer>
         </Modal>
       )}

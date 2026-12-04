@@ -1,15 +1,54 @@
 import { useState } from 'react';
 import { Container, Card, Form, Button, Row, Col, Navbar, Nav } from 'react-bootstrap';
 import { useNavigate } from 'react-router-dom';
-import { authApi } from '../services/auth.services';
-import { TOKEN_STORAGE_KEY } from '../services/api';
 import Swal from 'sweetalert2';
+import { authApi } from '../services/auth.services.js';
+import { clearAuthSession, startTokenRenewal, TOKEN_STORAGE_KEY } from '../services/api.js';
 
 export const Login = () => {
   const navigate = useNavigate();
 
   const [usuario, setUsuario] = useState('');
   const [contrasena, setContrasena] = useState('');
+
+  const manejarRecuperacion = async (e) => {
+    e.preventDefault();
+    const resultado = await Swal.fire({
+      title: 'Recuperar contraseña',
+      text: 'Ingresa el correo asociado a tu cuenta y te enviaremos un enlace.',
+      input: 'email',
+      inputValue: usuario.trim(),
+      inputPlaceholder: 'correo@ejemplo.com',
+      showCancelButton: true,
+      confirmButtonText: 'Enviar enlace',
+      cancelButtonText: 'Cancelar',
+      confirmButtonColor: '#0288d1',
+      inputValidator: (correo) => (
+        correo?.trim() ? undefined : 'Ingresa tu correo electrónico.'
+      )
+    });
+
+    if (!resultado.isConfirmed) return;
+
+    try {
+      const respuesta = await authApi.requestPasswordReset({
+        correo: resultado.value.trim().toLowerCase()
+      });
+      await Swal.fire({
+        icon: 'success',
+        title: 'Solicitud procesada',
+        text: respuesta.data.msg,
+        confirmButtonColor: '#0288d1'
+      });
+    } catch (error) {
+      await Swal.fire({
+        icon: 'error',
+        title: 'No se pudo enviar el enlace',
+        text: error.message || 'Inténtalo de nuevo más tarde.',
+        confirmButtonColor: '#dc3545'
+      });
+    }
+  };
 
   const manejarLogin = async (e) => {
     e.preventDefault();
@@ -28,32 +67,41 @@ export const Login = () => {
     }
 
     try {
-      const respuesta = await authApi.login({ correo: emailLimpio, password: passLimpio });
-      const { token, data: usuarioAutenticado } = respuesta.data;
-      const rol = String(usuarioAutenticado?.rol || usuarioAutenticado?.role || '').trim().toUpperCase();
-      const rutasPorRol = {
-        ADMIN: '/admin',
-        ADMINISTRADOR: '/admin',
-        CLIENTE: '/cliente',
-        CUSTOMER: '/cliente',
-        RECEPCIONISTA: '/recepcion',
-        VETERINARIO: '/veterinario',
+      const respuesta = await authApi.login({
+        correo: emailLimpio,
+        password: passLimpio
+      });
+      const { token, data: usuarioBackend } = respuesta.data;
+      const roles = {
+        ADMINISTRADOR: 'admin',
+        CLIENTE: 'cliente',
+        RECEPCIONISTA: 'recepcionista',
+        VETERINARIO: 'veterinario'
       };
-      const ruta = rutasPorRol[rol];
+      const rol = roles[usuarioBackend?.rol];
+      const rutasPorRol = {
+        admin: '/admin',
+        cliente: '/cliente',
+        recepcionista: '/recepcion',
+        veterinario: '/veterinario'
+      };
 
-      if (!token || !usuarioAutenticado || !ruta) {
-        await Swal.fire({
-          icon: 'warning',
-          title: 'Acceso no disponible',
-          text: 'La cuenta no tiene un rol válido para ingresar al sistema.',
-          confirmButtonColor: '#0288d1',
-        });
-        return;
+      if (!token || !usuarioBackend || !rol) {
+        throw new Error('La respuesta del servidor no contiene una sesión válida para este rol.');
       }
 
+      const usuarioAutenticado = {
+        id: String(usuarioBackend._id),
+        nombre: [usuarioBackend.nombres, usuarioBackend.apellidos].filter(Boolean).join(' ').trim(),
+        correo: usuarioBackend.correo,
+        rol
+      };
+
+      clearAuthSession();
       localStorage.setItem(TOKEN_STORAGE_KEY, token);
       localStorage.setItem('usuario', JSON.stringify(usuarioAutenticado));
-      navigate(ruta, { replace: true });
+      startTokenRenewal(token);
+      navigate(rutasPorRol[rol], { replace: true });
     } catch (error) {
       await Swal.fire({
         icon: 'error',
@@ -137,15 +185,7 @@ export const Login = () => {
                 </Form.Group>
 
                 <div className="text-end mb-4">
-                  <a href="#olvido" className="small text-primary text-decoration-none fw-semibold" onClick={(e) => {
-                    e.preventDefault();
-                    Swal.fire({
-                      icon: 'info',
-                      title: 'Recuperación de contraseña',
-                      text: 'Se ha enviado un enlace de recuperación a su correo.',
-                      confirmButtonColor: '#0288d1',
-                    });
-                  }}>
+                  <a href="#olvido" className="small text-primary text-decoration-none fw-semibold" onClick={manejarRecuperacion}>
                     ¿Olvidó su contraseña?
                   </a>
                 </div>

@@ -3,7 +3,6 @@ import { Container, Card, Form, Button, Row, Col, Navbar, Nav } from 'react-boot
 import { useNavigate } from 'react-router-dom';
 import Swal from 'sweetalert2'; // 👈 Importamos SweetAlert2
 import { authApi} from '../services/auth.services';
-import { mascotasApi } from '../services/mascotas.services';
 
 export const Register = () => {
     const navigate = useNavigate();
@@ -15,9 +14,7 @@ export const Register = () => {
         correo: '',
         telefono: '',
         contrasena: '',
-        confirmarContrasena: '',
-        nombreMascota: '',
-        tipoMascota: 'PERRO'
+        confirmarContrasena: ''
     });
 
     const registrarUsuario = async (e) => {
@@ -38,7 +35,6 @@ export const Register = () => {
             return;
         }
 
-        let cuentaCreada = false;
         try {
             const datosUsuario = {
                 nombres: formRegistro.nombres.trim(),
@@ -51,51 +47,23 @@ export const Register = () => {
             };
 
             await authApi.register(datosUsuario);
-            cuentaCreada = true;
-
-            const respuestaLogin = await authApi.login({
-                correo: datosUsuario.correo,
-                password: passLimpio
-            });
-            authApi.register(respuestaLogin.data);
-          
-
-            if (formRegistro.nombreMascota.trim()) {
-                try {
-                    await mascotasApi.create({
-                        nombre: formRegistro.nombreMascota.trim(),
-                        especie: formRegistro.tipoMascota
-                    });
-                } catch (error) {
-                    await Swal.fire({
-                        icon: 'warning',
-                        title: 'Cuenta creada; mascota pendiente',
-                        text: `Tu cuenta se creó, pero no se pudo registrar la mascota: ${error.message}`,
-                        confirmButtonColor: '#0288d1'
-                    });
-                    navigate('/cliente');
-                    return;
-                }
-            }
 
             await Swal.fire({
                 icon: 'success',
                 title: '¡Registro exitoso!',
-                text: 'Tu cuenta y tu mascota quedaron registradas.',
+                text: 'Tu cuenta fue creada. Inicia sesión con tu correo y contraseña.',
                 confirmButtonColor: '#0288d1',
                 timer: 2500,
                 timerProgressBar: true
             });
 
-            navigate('/cliente');
+            navigate('/login');
 
         } catch (error) {
             Swal.fire({
                 icon: 'error',
                 title: 'Error en el registro',
-                text: cuentaCreada
-                    ? `La cuenta se creó, pero no se pudo iniciar sesión. Inicia sesión manualmente: ${error.message}`
-                    : error.message,
+                text: error.message,
                 confirmButtonColor: '#dc3545'
             });
         }
