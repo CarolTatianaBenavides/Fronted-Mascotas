@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useLocation } from "react-router-dom";
 import { Form, Badge, Card } from "react-bootstrap";
 import Swal from "sweetalert2";
@@ -7,10 +7,11 @@ import { empleadosApi } from "../services/empleados.services";
 import { mascotasApi } from "../services/mascotas.services";
 import { consultasApi } from "../services/consultas.services";
 import { tratamientosApi } from "../services/tratamientos.services";
-import { pqrsApi } from "../services/pqrs.services";
+import { esSolicitudHistoriaClinica, pqrsApi } from "../services/pqrs.services";
 import { listarTodasLasPaginas } from "../services/paginacion.services";
 import { sedesApi } from "../services/sedes.services";
 import { serviciosApi } from "../services/servicios.services";
+import { disponibilidadApi } from "../services/disponibilidad.services";
 import { clearAuthSession } from "../services/api.js";
 
 /* =====================================================================
@@ -137,6 +138,11 @@ const horaLocal = (valor) => {
 };
 
 const fechaMinimaReserva = () => fechaLocal(new Date(Date.now() + 2 * 24 * 60 * 60 * 1000));
+const PLAZO_CANCELACION_CLIENTE_MS = 24 * 60 * 60 * 1000;
+const estaDentroDelPlazoCancelacion = (cita, ahora) => {
+  const fechaInicio = new Date(cita.fechaInicio).getTime();
+  return !Number.isFinite(fechaInicio) || fechaInicio - ahora < PLAZO_CANCELACION_CLIENTE_MS;
+};
 
 const mapearMascota = (mascota) => ({
   ...mascota,
@@ -164,6 +170,11 @@ const mapearConsultaCliente = (consulta) => ({
   mascotaId: String(consulta.mascota?._id || consulta.mascota || ""),
   fecha: fechaLocal(consulta.fecha),
   motivo: consulta.cita?.servicio?.nombre || consulta.cita?.observaciones || "Consulta general",
+  veterinario: [consulta.veterinario?.usuario?.nombres, consulta.veterinario?.usuario?.apellidos]
+    .filter(Boolean)
+    .join(" ")
+    .trim(),
+  proximoControl: consulta.proximoControl ? fechaLocal(consulta.proximoControl) : "",
 });
 
 const mapearTratamientoCliente = (tratamiento) => {
@@ -284,6 +295,7 @@ export default function ClienteDashboard() {
   const rutaActual = location.pathname;
 
   const [usuario, setUsuario] = useState(undefined);
+  const [ahora, setAhora] = useState(() => Date.now());
   const [mascotas, setMascotas] = useState([]);
   const [citas, setCitas] = useState([]);
   const [sedes, setSedes] = useState([]);
@@ -302,8 +314,18 @@ export default function ClienteDashboard() {
   const [guardandoMascota, setGuardandoMascota] = useState(false);
   const [formCita, setFormCita] = useState({ mascotaId: "", servicioId: "", sedeId: "", veterinarioId: "", fecha: "", hora: "", observaciones: "" });
   const [guardandoCita, setGuardandoCita] = useState(false);
-  const [formPqrs, setFormPqrs] = useState({ tipo: "Petición", asunto: "", descripcion: "" });
+  const [horariosDisponibles, setHorariosDisponibles] = useState([]);
+  const [cargandoHorarios, setCargandoHorarios] = useState(false);
+  const [errorHorarios, setErrorHorarios] = useState("");
+  const disponibilidadRequestId = useRef(0);
+  const [formPqrs, setFormPqrs] = useState({
+    tipo: "Petición",
+    asunto: "",
+    descripcion: "",
+    mascotaHistoriaClinica: "",
+  });
   const [guardandoPqrs, setGuardandoPqrs] = useState(false);
+  const [descargandoHistoriaClinicaId, setDescargandoHistoriaClinicaId] = useState(null);
 
   useEffect(() => {
     const usuarioActual = leerUsuario();
@@ -316,45 +338,111 @@ export default function ClienteDashboard() {
     }
   }, [navigate]);
 
+  useEffect(() => {
+    const intervalo = window.setInterval(() => setAhora(Date.now()), 60_000);
+    return () => window.clearInterval(intervalo);
+  }, []);
+
   const cargarDatos = async () => {
     setCargando(true);
-    try {
-      const [mascotasResponse, citasResponse, sedesResponse, serviciosResponse, veterinariosResponse, t, h, p] = await Promise.all([
-        mascotasApi.list({ pagina: 1, limite: 100, activa: true }),
-        citasApi.list({ pagina: 1, limite: 100 }),
-        sedesApi.list({ pagina: 1, limite: 100, activa: true }),
-        serviciosApi.list({ pagina: 1, limite: 100, estado: "activo" }),
-        empleadosApi.listActiveVeterinarians(),
-        listarTodasLasPaginas(tratamientosApi.list, "tratamientos"),
-        listarTodasLasPaginas(consultasApi.list, "consultas"),
-        listarTodasLasPaginas(pqrsApi.list, "solicitudes")
-      ]);
-      const mascotasRespuesta = mascotasResponse.data;
-      const citasRespuesta = citasResponse.data;
-      const sedesRespuesta = sedesResponse.data;
-      const serviciosRespuesta = serviciosResponse.data;
-      const veterinariosRespuesta = veterinariosResponse.data;
-      const propias = (mascotasRespuesta.data?.mascotas || []).map(mapearMascota);
-      const citasBackend = (citasRespuesta.data?.citas || []).map(mapearCita);
-      const serviciosBackend = serviciosRespuesta.data?.servicios || [];
-      const sedesBackend = sedesRespuesta.data?.sedes || [];
-      const veterinariosBackend = veterinariosRespuesta.data?.veterinarios || [];
+    const solicitudes = [
+      {
+        nombre: "mascotas",
+        cargar: () => listarTodasLasPaginas(
+          (params) => mascotasApi.list({ ...params, activa: true }),
+          "mascotas"
+        ).then((datos) => datos.map(mapearMascota)),
+        guardar: (datos) => {
+          setMascotas(datos);
+          setAviso(datos.length === 0 && usuario.nombre ? "No tienes mascotas registradas aún." : "");
+        },
+      },
+      {
+        nombre: "citas",
+        cargar: () => listarTodasLasPaginas(citasApi.list, "citas")
+          .then((datos) => datos.map(mapearCita)),
+        guardar: setCitas,
+      },
+      {
+        nombre: "sedes",
+        cargar: () => listarTodasLasPaginas(
+          (params) => sedesApi.list({ ...params, activa: true }),
+          "sedes"
+        ),
+        guardar: setSedes,
+      },
+      {
+        nombre: "servicios",
+        cargar: () => listarTodasLasPaginas(
+          (params) => serviciosApi.list({ ...params, estado: "activo" }),
+          "servicios"
+        ),
+        guardar: setServicios,
+      },
+      {
+        nombre: "veterinarios",
+        cargar: async () => {
+          const respuesta = await empleadosApi.listActiveVeterinarians();
+          const veterinarios = respuesta.data?.data?.veterinarios;
+          if (!Array.isArray(veterinarios)) {
+            throw new Error("El backend devolvió un formato inesperado para los veterinarios.");
+          }
+          return veterinarios;
+        },
+        guardar: setVeterinarios,
+      },
+      {
+        nombre: "tratamientos",
+        cargar: () => listarTodasLasPaginas(tratamientosApi.list, "tratamientos")
+          .then((datos) => datos.map(mapearTratamientoCliente)),
+        guardar: setTratamientos,
+      },
+      {
+        nombre: "historial clínico",
+        cargar: () => listarTodasLasPaginas(consultasApi.list, "consultas")
+          .then((datos) => datos.map(mapearConsultaCliente)),
+        guardar: setHistorial,
+      },
+      {
+        nombre: "PQRS",
+        cargar: () => listarTodasLasPaginas(pqrsApi.list, "solicitudes")
+          .then((datos) => datos.map(mapearPqrsCliente)),
+        guardar: setPqrs,
+      },
+    ];
 
-      if (propias.length === 0 && usuario.nombre) setAviso("No tienes mascotas registradas aún.");
-      else setAviso("");
-      const ids = new Set(propias.map((x) => String(x.id)));
-      setMascotas(propias);
-      setCitas(citasBackend.filter((x) => ids.has(String(x.mascotaId))));
-      setSedes(sedesBackend);
-      setServicios(serviciosBackend);
-      setVeterinarios(veterinariosBackend);
-      setTratamientos(t.map(mapearTratamientoCliente).filter((x) => ids.has(String(x.mascotaId))));
-      setHistorial(h.map(mapearConsultaCliente).filter((x) => ids.has(String(x.mascotaId))));
-      setPqrs(p.map(mapearPqrsCliente));
-      setError("");
-    } catch (error) {
-      setError(error.message || "No fue posible conectar con el servidor.");
-      mostrarNotificacion("error", error.message || "Error de conexión con el servidor.");
+    try {
+      const resultados = await Promise.allSettled(
+        solicitudes.map((solicitud) => solicitud.cargar())
+      );
+      const erroresCarga = [];
+      const resultadoMascotas = resultados[0];
+      const idsMascotas = resultadoMascotas.status === "fulfilled"
+        ? new Set(resultadoMascotas.value.map((mascota) => String(mascota.id)))
+        : null;
+
+      resultados.forEach((resultado, indice) => {
+        if (resultado.status === "fulfilled") {
+          const datos = idsMascotas && [1, 5, 6].includes(indice)
+            ? resultado.value.filter((registro) => idsMascotas.has(String(registro.mascotaId)))
+            : resultado.value;
+          solicitudes[indice].guardar(datos);
+        } else {
+          erroresCarga.push(
+            `${solicitudes[indice].nombre}: ${
+              resultado.reason?.message || "no fue posible cargar los datos."
+            }`
+          );
+        }
+      });
+
+      if (erroresCarga.length > 0) {
+        const mensaje = `No se pudieron cargar algunos datos. ${erroresCarga.join(" ")}`;
+        setError(mensaje);
+        mostrarNotificacion("error", mensaje);
+      } else {
+        setError("");
+      }
     } finally {
       setCargando(false);
     }
@@ -363,6 +451,59 @@ export default function ClienteDashboard() {
   useEffect(() => {
     if (usuario) cargarDatos();
   }, [usuario?.id, usuario?.nombre]);
+
+  const consultarHorariosDisponibles = async (datosCita) => {
+    const requestId = ++disponibilidadRequestId.current;
+    const { fecha, servicioId, sedeId, veterinarioId } = datosCita;
+    if (!fecha || !servicioId || !sedeId || !veterinarioId) {
+      setHorariosDisponibles([]);
+      setCargandoHorarios(false);
+      setErrorHorarios("");
+      return;
+    }
+
+    setHorariosDisponibles([]);
+    setCargandoHorarios(true);
+    setErrorHorarios("");
+    try {
+      const respuesta = await disponibilidadApi.list({
+        fecha,
+        servicio: servicioId,
+        sede: sedeId,
+        empleado: veterinarioId,
+      });
+      if (requestId !== disponibilidadRequestId.current) return;
+
+      const horarios = respuesta.data?.data?.horarios;
+      if (!Array.isArray(horarios)) {
+        throw new Error("El servidor devolvió una respuesta de disponibilidad inválida.");
+      }
+      setHorariosDisponibles(horarios);
+    } catch (error) {
+      if (requestId !== disponibilidadRequestId.current) return;
+      const mensaje = error.message || "No fue posible consultar los horarios disponibles.";
+      setErrorHorarios(mensaje);
+      mostrarNotificacion("error", mensaje);
+    } finally {
+      if (requestId === disponibilidadRequestId.current) {
+        setCargandoHorarios(false);
+      }
+    }
+  };
+
+  const actualizarCampoCita = (campo, valor) => {
+    const datosCita = {
+      ...formCita,
+      [campo]: valor,
+      ...(["fecha", "servicioId", "sedeId", "veterinarioId"].includes(campo)
+        ? { hora: "" }
+        : {}),
+    };
+    setFormCita(datosCita);
+    if (["fecha", "servicioId", "sedeId", "veterinarioId"].includes(campo)) {
+      consultarHorariosDisponibles(datosCita);
+    }
+  };
 
   const nombreMascota = (id) => mascotas.find((m) => String(m.id) === String(id))?.nombre || "—";
   const hoy = hoyISO();
@@ -463,13 +604,15 @@ export default function ClienteDashboard() {
       mostrarNotificacion("warning", "Completa mascota, servicio, sede, veterinario, fecha y hora.");
       return;
     }
-    const fechaInicioLocal = new Date(`${formCita.fecha}T${formCita.hora}:00`);
-    if (Number.isNaN(fechaInicioLocal.getTime()) || fechaInicioLocal.getTime() < Date.now() + 2 * 24 * 60 * 60 * 1000) {
+    if (!horariosDisponibles.includes(formCita.hora)) {
+      mostrarNotificacion("warning", "Selecciona un horario disponible para la fecha elegida.");
+      return;
+    }
+    const fechaInicio = new Date(`${formCita.fecha}T${formCita.hora}:00-05:00`);
+    if (Number.isNaN(fechaInicio.getTime()) || fechaInicio.getTime() < Date.now() + 2 * 24 * 60 * 60 * 1000) {
       mostrarNotificacion("warning", "Las citas deben reservarse con al menos 2 días de anticipación.");
       return;
     }
-    const horarioOcupado = citas.some((c) => String(c.fecha) === String(formCita.fecha) && String(c.hora) === String(formCita.hora) && !INACTIVA.test(c.estado || ""));
-    if (horarioOcupado) { mostrarNotificacion("warning", "Ya tienes una cita en ese horario. Selecciona otra hora."); return; }
 
     const confirmacion = await Swal.fire({ title: "¿Deseas confirmar tu cita?", text: "Verifica que los datos sean correctos.", icon: "question", showCancelButton: true, confirmButtonText: "Sí, confirmar", cancelButtonText: "No, revisar", confirmButtonColor: "#198754", cancelButtonColor: "#6c757d", reverseButtons: true });
     if (!confirmacion.isConfirmed) return;
@@ -481,11 +624,15 @@ export default function ClienteDashboard() {
           empleado: formCita.veterinarioId,
           sede: formCita.sedeId,
           servicio: formCita.servicioId,
-          fechaInicio: fechaInicioLocal.toISOString(),
+          fechaInicio: fechaInicio.toISOString(),
           ...(formCita.observaciones.trim() ? { observaciones: formCita.observaciones.trim() } : {})
       });
       await Swal.fire({ title: "¡Cita registrada!", text: "La cita quedó programada en el sistema.", icon: "success", confirmButtonText: "Aceptar", confirmButtonColor: "#198754" });
       setFormCita({ mascotaId: "", servicioId: "", sedeId: "", veterinarioId: "", fecha: "", hora: "", observaciones: "" });
+      disponibilidadRequestId.current += 1;
+      setHorariosDisponibles([]);
+      setErrorHorarios("");
+      setCargandoHorarios(false);
       await cargarDatos();
       navigate(RUTAS.citas);
     } catch (error) {
@@ -506,10 +653,23 @@ export default function ClienteDashboard() {
     }
   };
 
+  const actualizarCampoPqrs = (campo, valor) => {
+    const datosPqrs = { ...formPqrs, [campo]: valor };
+    if (!esSolicitudHistoriaClinica(datosPqrs)) {
+      datosPqrs.mascotaHistoriaClinica = "";
+    }
+    setFormPqrs(datosPqrs);
+  };
+
   const enviarPqrs = async (e) => {
     e.preventDefault();
     if (!formPqrs.asunto.trim() || !formPqrs.descripcion.trim()) {
       mostrarNotificacion('warning', 'Por favor completa el asunto y la descripción.');
+      return;
+    }
+    const solicitaHistoriaClinica = esSolicitudHistoriaClinica(formPqrs);
+    if (solicitaHistoriaClinica && !formPqrs.mascotaHistoriaClinica) {
+      mostrarNotificacion('warning', 'Selecciona la mascota cuya historia clínica solicitas.');
       return;
     }
     
@@ -531,6 +691,9 @@ export default function ClienteDashboard() {
         tipo: formPqrs.tipo,
         asunto: formPqrs.asunto,
         descripcion: formPqrs.descripcion,
+        ...(solicitaHistoriaClinica
+          ? { mascotaHistoriaClinica: formPqrs.mascotaHistoriaClinica }
+          : {}),
       });
       const solicitud = respuesta.data?.data;
       if (!solicitud) throw new Error("El servidor no devolvió la solicitud creada.");
@@ -541,11 +704,44 @@ export default function ClienteDashboard() {
         )
       );
       mostrarNotificacion('success', 'PQRS enviada exitosamente. Te responderemos pronto.');
-      setFormPqrs({ tipo: "Petición", asunto: "", descripcion: "" });
+      setFormPqrs({
+        tipo: "Petición",
+        asunto: "",
+        descripcion: "",
+        mascotaHistoriaClinica: "",
+      });
     } catch (error) {
       mostrarNotificacion('error', error.message || 'No se pudo enviar la PQRS.');
     } finally {
       setGuardandoPqrs(false);
+    }
+  };
+
+  const descargarHistoriaClinica = async (solicitud) => {
+    setDescargandoHistoriaClinicaId(solicitud.id);
+    try {
+      const respuesta = await pqrsApi.downloadClinicalHistory(solicitud.id);
+      const url = window.URL.createObjectURL(respuesta.data);
+      const enlace = window.document.createElement("a");
+      enlace.href = url;
+      enlace.download = `historia-clinica-${solicitud.mascotaHistoriaClinica?.id || solicitud.id}.pdf`;
+      window.document.body.appendChild(enlace);
+      enlace.click();
+      enlace.remove();
+      window.setTimeout(() => window.URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      let mensaje = error.message || "No fue posible descargar la historia clínica.";
+      if (error.response?.data instanceof Blob) {
+        try {
+          const datosError = JSON.parse(await error.response.data.text());
+          mensaje = datosError.msg || datosError.message || mensaje;
+        } catch {
+          mensaje = error.message || "No fue posible descargar la historia clínica.";
+        }
+      }
+      mostrarNotificacion("error", mensaje);
+    } finally {
+      setDescargandoHistoriaClinicaId(null);
     }
   };
 
@@ -756,7 +952,8 @@ export default function ClienteDashboard() {
               <div className="row g-3">
                 {citasOrdenadas.map((c) => {
                   const estColor = badgeEstado(c.estado);
-                  const noSePuedeCancelar = /cancelad|completad|realizad|atendid|no_asisti/i.test(c.estado || "");
+                  const noSePuedeCancelarPorEstado = /cancelad|completad|realizad|atendid|no_asisti/i.test(c.estado || "");
+                  const dentroPlazoCancelacion = estaDentroDelPlazoCancelacion(c, ahora);
                   return (
                     <div className="col-12 col-md-6 col-xl-4" key={c.id}>
                       <div className="od-cita-card h-100 d-flex flex-column">
@@ -778,8 +975,12 @@ export default function ClienteDashboard() {
                         <div className="mb-3"><small className="text-muted d-block">🩺 Motivo</small><strong>{c.motivo || "Consulta general"}</strong></div>
                         <div className="mb-3"><small className="text-muted d-block">👨‍⚕️ Veterinario</small><span>{c.veterinario || "Pendiente de asignación"}</span></div>
                         <div className="mt-auto">
-                          {!noSePuedeCancelar ? (
+                          {!noSePuedeCancelarPorEstado && !dentroPlazoCancelacion ? (
                             <button type="button" onClick={() => cancelarCita(c)} className="btn btn-outline-danger w-100 rounded-pill fw-semibold">✖ Cancelar cita</button>
+                          ) : !noSePuedeCancelarPorEstado && dentroPlazoCancelacion ? (
+                            <div className="text-center text-muted small">
+                              Solo puedes cancelar con al menos 24 horas de anticipación.
+                            </div>
                           ) : (
                             <div className="text-center text-muted small">
                               {/cancelad/i.test(c.estado || "") ? "Esta cita ya fue cancelada." : "Esta cita ya fue atendida."}
@@ -817,7 +1018,7 @@ export default function ClienteDashboard() {
                     </div>
                     <div className="mb-3">
                       <label className="form-label fw-bold">🩺 Servicio *</label>
-                      <select className="form-select rounded-3" value={formCita.servicioId} onChange={(e) => setFormCita({ ...formCita, servicioId: e.target.value })} required>
+                      <select className="form-select rounded-3" value={formCita.servicioId} onChange={(e) => actualizarCampoCita("servicioId", e.target.value)} required>
                         <option value="">Seleccionar servicio</option>
                         {servicios.map((servicio) => (
                           <option key={servicio._id} value={servicio._id}>
@@ -829,7 +1030,7 @@ export default function ClienteDashboard() {
                     </div>
                     <div className="mb-3">
                       <label className="form-label fw-bold">🏥 Sede *</label>
-                      <select className="form-select rounded-3" value={formCita.sedeId} onChange={(e) => setFormCita({ ...formCita, sedeId: e.target.value })} required>
+                      <select className="form-select rounded-3" value={formCita.sedeId} onChange={(e) => actualizarCampoCita("sedeId", e.target.value)} required>
                         <option value="">Seleccionar sede</option>
                         {sedes.map((sede) => (
                           <option key={sede._id} value={sede._id}>{sede.nombre} · {sede.ciudad}</option>
@@ -839,7 +1040,7 @@ export default function ClienteDashboard() {
                     </div>
                     <div className="mb-3">
                       <label className="form-label fw-bold">👨‍⚕️ Veterinario *</label>
-                      <select className="form-select rounded-3" value={formCita.veterinarioId} onChange={(e) => setFormCita({ ...formCita, veterinarioId: e.target.value })} required>
+                      <select className="form-select rounded-3" value={formCita.veterinarioId} onChange={(e) => actualizarCampoCita("veterinarioId", e.target.value)} required>
                         <option value="">Seleccionar veterinario</option>
                         {veterinarios.map((veterinario) => (
                           <option key={veterinario._id} value={veterinario._id}>
@@ -852,11 +1053,22 @@ export default function ClienteDashboard() {
                     <div className="row g-3 mb-3">
                       <div className="col-12 col-md-6">
                         <label className="form-label fw-bold">📆 Fecha deseada *</label>
-                        <input type="date" className="form-control rounded-3" min={fechaMinimaReserva()} value={formCita.fecha} onChange={(e) => setFormCita({ ...formCita, fecha: e.target.value })} required />
+                        <input type="date" className="form-control rounded-3" min={fechaMinimaReserva()} value={formCita.fecha} onChange={(e) => actualizarCampoCita("fecha", e.target.value)} required />
                       </div>
                       <div className="col-12 col-md-6">
                         <label className="form-label fw-bold">⏰ Hora deseada *</label>
-                        <input type="time" className="form-control rounded-3" value={formCita.hora} onChange={(e) => setFormCita({ ...formCita, hora: e.target.value })} required />
+                        <select className="form-select rounded-3" value={formCita.hora} onChange={(e) => setFormCita({ ...formCita, hora: e.target.value })} disabled={cargandoHorarios || horariosDisponibles.length === 0} required>
+                          <option value="">
+                            {cargandoHorarios ? "Consultando horarios..." : "Seleccionar horario disponible"}
+                          </option>
+                          {horariosDisponibles.map((horario) => (
+                            <option key={horario} value={horario}>{horario}</option>
+                          ))}
+                        </select>
+                        {errorHorarios && <small className="text-danger">{errorHorarios}</small>}
+                        {!cargandoHorarios && !errorHorarios && formCita.fecha && formCita.servicioId && formCita.sedeId && formCita.veterinarioId && horariosDisponibles.length === 0 && (
+                          <small className="text-muted">No hay horarios disponibles para esta selección.</small>
+                        )}
                       </div>
                     </div>
                     <div className="mb-4">
@@ -866,7 +1078,7 @@ export default function ClienteDashboard() {
                     <div className="alert alert-info small rounded-3"><strong>Importante:</strong> La cita debe reservarse con al menos 2 días de anticipación. El sistema confirmará el registro y validará los datos seleccionados.</div>
                     <div className="d-flex justify-content-between flex-wrap gap-2 pt-3 border-top">
                       <button type="button" className="btn btn-light rounded-pill px-4" onClick={() => navigate(RUTAS.citas)}>Cancelar</button>
-                      <button type="submit" className="btn btn-primary rounded-pill px-4 fw-bold shadow-sm" disabled={guardandoCita || mascotas.length === 0 || servicios.length === 0 || sedes.length === 0 || veterinarios.length === 0}>
+                      <button type="submit" className="btn btn-primary rounded-pill px-4 fw-bold shadow-sm" disabled={guardandoCita || cargandoHorarios || horariosDisponibles.length === 0 || mascotas.length === 0 || servicios.length === 0 || sedes.length === 0 || veterinarios.length === 0}>
                         {guardandoCita ? "Enviando solicitud..." : "📅 Agendar cita"}
                       </button>
                     </div>
@@ -901,7 +1113,49 @@ export default function ClienteDashboard() {
                     <div className="row g-2" style={{ fontSize: "0.9rem" }}>
                       <div className="col-12 col-md-6"><p className="mb-1"><strong>Motivo de consulta:</strong></p><p className="text-muted">{h.motivo || "No especificado"}</p></div>
                       <div className="col-12 col-md-6"><p className="mb-1"><strong>Diagnóstico:</strong></p><p className="text-dark fw-semibold">{h.diagnostico || "Sin diagnóstico registrado"}</p></div>
+                      <div className="col-12 col-md-6"><p className="mb-1"><strong>Veterinario:</strong></p><p className="text-muted">{h.veterinario || "No especificado"}</p></div>
+                      <div className="col-12 col-md-6">
+                        <p className="mb-1"><strong>Signos vitales:</strong></p>
+                        <p className="text-muted mb-0">
+                          Peso: {h.peso != null ? `${h.peso} kg` : "No registrado"}
+                          {" · "}
+                          Temperatura: {h.temperatura != null ? `${h.temperatura} °C` : "No registrada"}
+                        </p>
+                      </div>
+                      <div className="col-12"><p className="mb-1"><strong>Tratamiento:</strong></p><p className="text-muted">{h.tratamiento || "Sin tratamiento adicional registrado."}</p></div>
                       <div className="col-12"><p className="mb-1"><strong>Observaciones / Indicaciones:</strong></p><div className="p-3 bg-light rounded-3 text-secondary">{h.observaciones || h.observacion || "Sin observaciones adicionales."}</div></div>
+                      <div className="col-12">
+                        <p className="mb-1"><strong>Medicamentos formulados:</strong></p>
+                        {h.medicamentos?.length ? (
+                          <ul className="mb-0 ps-4">
+                            {h.medicamentos.map((medicamento, index) => (
+                              <li key={`${h.id}-medicamento-${index}`}>
+                                <strong>{medicamento.nombre}</strong>
+                                {[
+                                  medicamento.dosis,
+                                  medicamento.frecuencia,
+                                  medicamento.duracionDias && `${medicamento.duracionDias} días`,
+                                  medicamento.via,
+                                ].filter(Boolean).length > 0 && (
+                                  <span className="text-muted">
+                                    {" · "}
+                                    {[
+                                      medicamento.dosis,
+                                      medicamento.frecuencia,
+                                      medicamento.duracionDias && `${medicamento.duracionDias} días`,
+                                      medicamento.via,
+                                    ].filter(Boolean).join(" · ")}
+                                  </span>
+                                )}
+                                {medicamento.indicaciones && <div className="small text-muted">{medicamento.indicaciones}</div>}
+                              </li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <p className="text-muted mb-0">No se formularon medicamentos en esta consulta.</p>
+                        )}
+                      </div>
+                      <div className="col-12"><p className="mb-0"><strong>Próximo control:</strong> <span className="text-muted">{h.proximoControl || "No programado"}</span></p></div>
                     </div>
                   </div>
                 ))}
@@ -932,7 +1186,11 @@ export default function ClienteDashboard() {
                         <span className={`badge bg-${/finaliz|complet|suspend/i.test(t.estado || "") ? "secondary" : "success"} rounded-pill`}>{t.estado || "En seguimiento"}</span>
                       </div>
                       <p className="mb-1" style={{ fontSize: "0.9rem" }}><strong>Mascota:</strong> {nombreMascota(t.mascotaId)}</p>
-                      <p className="mb-1" style={{ fontSize: "0.9rem" }}><strong>Dosis / Indicaciones:</strong> {t.indicaciones || t.dosis || "Sin detalles"}</p>
+                      <p className="mb-1" style={{ fontSize: "0.9rem" }}><strong>Dosis:</strong> {t.dosis || "No especificada"}</p>
+                      <p className="mb-1" style={{ fontSize: "0.9rem" }}><strong>Frecuencia:</strong> {t.frecuencia || "No especificada"}</p>
+                      <p className="mb-1" style={{ fontSize: "0.9rem" }}><strong>Duración:</strong> {t.duracionDias ? `${t.duracionDias} días` : "No especificada"}</p>
+                      <p className="mb-1" style={{ fontSize: "0.9rem" }}><strong>Vía:</strong> {t.via || "No especificada"}</p>
+                      <p className="mb-1" style={{ fontSize: "0.9rem" }}><strong>Indicaciones:</strong> {t.indicaciones || "Sin indicaciones adicionales"}</p>
                       <div className="mt-3 pt-2 border-top d-flex justify-content-between text-muted" style={{ fontSize: "0.8rem" }}>
                         <span>Inicio: {t.fechaInicio || t.fecha || "—"}</span>
                         <span>Fin: {t.fechaFin || "—"}</span>
@@ -977,7 +1235,7 @@ export default function ClienteDashboard() {
                         className="form-control rounded-3" 
                         placeholder="Ej: Solicitud de historia clínica"
                         value={formPqrs.asunto}
-                        onChange={(e) => setFormPqrs({...formPqrs, asunto: e.target.value})}
+                        onChange={(e) => actualizarCampoPqrs("asunto", e.target.value)}
                         required 
                       />
                     </div>
@@ -986,12 +1244,36 @@ export default function ClienteDashboard() {
                       <textarea 
                         className="form-control rounded-3" 
                         rows="5" 
-                        placeholder="Describe tu solicitud con el mayor detalle posible..."
+                        placeholder="Describe tu solicitud con el mayor detalle posible. Si necesitas la historia clínica, indícalo aquí."
                         value={formPqrs.descripcion}
-                        onChange={(e) => setFormPqrs({...formPqrs, descripcion: e.target.value})}
+                        onChange={(e) => actualizarCampoPqrs("descripcion", e.target.value)}
                         required 
                       ></textarea>
                     </div>
+                    {esSolicitudHistoriaClinica(formPqrs) && (
+                      <div className="mb-3">
+                        <label className="form-label small fw-bold">¿De qué mascota solicitas la historia clínica? *</label>
+                        <Form.Select
+                          className="rounded-3"
+                          value={formPqrs.mascotaHistoriaClinica}
+                          onChange={(e) => setFormPqrs({
+                            ...formPqrs,
+                            mascotaHistoriaClinica: e.target.value,
+                          })}
+                          required
+                        >
+                          <option value="">Selecciona la mascota</option>
+                          {mascotas.map((mascota) => (
+                            <option key={mascota.id} value={mascota.id}>
+                              {mascota.nombre} - {mascota.especie}
+                            </option>
+                          ))}
+                        </Form.Select>
+                        {mascotas.length === 0 && (
+                          <small className="text-danger">No tienes mascotas activas para seleccionar.</small>
+                        )}
+                      </div>
+                    )}
                     <button type="submit" className="btn-primary-custom w-100 rounded-pill fw-bold" disabled={guardandoPqrs}>
                       {guardandoPqrs ? "Enviando..." : "Enviar Solicitud"}
                     </button>
@@ -1015,6 +1297,9 @@ export default function ClienteDashboard() {
                             <th>Fecha</th>
                             <th>Tipo</th>
                             <th>Asunto</th>
+                            <th>Descripción</th>
+                            <th>Respuesta</th>
+                            <th>Historia clínica</th>
                             <th>Estado</th>
                           </tr>
                         </thead>
@@ -1024,6 +1309,24 @@ export default function ClienteDashboard() {
                               <td className="small">{p.fecha}</td>
                               <td><span className="od-chip">{p.tipo}</span></td>
                               <td className="fw-semibold">{p.asunto}</td>
+                              <td className="text-break" style={{ minWidth: 200, whiteSpace: "pre-wrap" }}>{p.descripcion}</td>
+                              <td className="text-break" style={{ minWidth: 200, whiteSpace: "pre-wrap" }}>{p.respuesta || "Aún no hay respuesta."}</td>
+                              <td>
+                                {p.historiaClinicaDisponible ? (
+                                  <button
+                                    type="button"
+                                    className="btn btn-outline-primary btn-sm rounded-pill"
+                                    onClick={() => descargarHistoriaClinica(p)}
+                                    disabled={descargandoHistoriaClinicaId === p.id}
+                                  >
+                                    {descargandoHistoriaClinicaId === p.id ? "Preparando..." : "Descargar PDF"}
+                                  </button>
+                                ) : p.solicitaHistoriaClinica ? (
+                                  <span className="small text-muted">
+                                    {p.estado === "Resuelto" ? "No disponible" : "Pendiente de respuesta"}
+                                  </span>
+                                ) : "—"}
+                              </td>
                               <td>
                                 <Badge bg={p.estado === "Resuelto" ? "success" : p.estado === "En proceso" ? "info" : "warning"} className="rounded-pill px-3 py-1">
                                   {p.estado}

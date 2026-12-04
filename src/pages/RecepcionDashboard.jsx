@@ -4,7 +4,8 @@ import { useNavigate } from 'react-router-dom';
 import Swal from 'sweetalert2';
 import { clearAuthSession, MOCK_API_URL } from '../services/api.js';
 import { citasApi } from '../services/citas.services.js';
-import { pqrsApi } from '../services/pqrs.services.js';
+import { mascotasApi } from '../services/mascotas.services.js';
+import { esSolicitudHistoriaClinica, pqrsApi } from '../services/pqrs.services.js';
 import { listarTodasLasPaginas } from '../services/paginacion.services.js';
 
 const API_URL = MOCK_API_URL;
@@ -254,10 +255,17 @@ export const RecepcionDashboard = () => {
   const [pqrs, setPqrs] = useState([]); // 👈 NUEVO ESTADO PARA PQRS
   const [cargando, setCargando] = useState(true);
   const [guardandoPqrs, setGuardandoPqrs] = useState(false);
+  const [mascotasHistoriaClinica, setMascotasHistoriaClinica] = useState([]);
+  const [cargandoMascotasHistoria, setCargandoMascotasHistoria] = useState(false);
+  const [errorMascotasHistoria, setErrorMascotasHistoria] = useState('');
 
   // Estados para el Modal de Gestión de PQRS
   const [pqrsSeleccionada, setPqrsSeleccionada] = useState(null);
-  const [formRespuesta, setFormRespuesta] = useState({ estado: 'Pendiente', respuesta: '' });
+  const [formRespuesta, setFormRespuesta] = useState({
+    estado: 'Pendiente',
+    respuesta: '',
+    mascotaHistoriaClinica: '',
+  });
 
   // 1. Cargar datos reales de la base de datos
   useEffect(() => {
@@ -430,9 +438,32 @@ export const RecepcionDashboard = () => {
   };
 
   // 👈 FUNCIONES DE GESTIÓN DE PQRS
-  const abrirGestionPqrs = (p) => {
+  const abrirGestionPqrs = async (p) => {
     setPqrsSeleccionada(p);
-    setFormRespuesta({ estado: p.estado, respuesta: p.respuesta || '' });
+    setFormRespuesta({
+      estado: p.estado,
+      respuesta: p.respuesta || '',
+      mascotaHistoriaClinica: p.mascotaHistoriaClinica?.id || '',
+    });
+    setMascotasHistoriaClinica([]);
+    setErrorMascotasHistoria('');
+    if (!esSolicitudHistoriaClinica(p) || p.mascotaHistoriaClinica?.id) return;
+
+    setCargandoMascotasHistoria(true);
+    try {
+      const listaMascotas = await listarTodasLasPaginas(
+        (params) => mascotasApi.list({ ...params, cliente: p.clienteId }),
+        'mascotas'
+      );
+      setMascotasHistoriaClinica(listaMascotas);
+      if (listaMascotas.length === 0) {
+        setErrorMascotasHistoria('El cliente no tiene mascotas disponibles para adjuntar su historia clínica.');
+      }
+    } catch (error) {
+      setErrorMascotasHistoria(error.message || 'No se pudieron cargar las mascotas del cliente.');
+    } finally {
+      setCargandoMascotasHistoria(false);
+    }
   };
 
   const guardarGestionPqrs = async () => {
@@ -440,12 +471,21 @@ export const RecepcionDashboard = () => {
       mostrarNotificacion('warning', 'Debes escribir una respuesta antes de resolver la PQRS.');
       return;
     }
+    const adjuntarHistoriaClinica =
+      formRespuesta.estado === 'Resuelto' && esSolicitudHistoriaClinica(pqrsSeleccionada);
+    const mascotaHistoriaClinica =
+      formRespuesta.mascotaHistoriaClinica || pqrsSeleccionada.mascotaHistoriaClinica?.id;
+    if (adjuntarHistoriaClinica && !mascotaHistoriaClinica) {
+      mostrarNotificacion('warning', 'Selecciona la mascota antes de resolver y adjuntar la historia clínica.');
+      return;
+    }
 
     setGuardandoPqrs(true);
     try {
       const resultado = await pqrsApi.update(pqrsSeleccionada.id, {
         estado: formRespuesta.estado,
-        respuesta: formRespuesta.respuesta
+        respuesta: formRespuesta.respuesta,
+        ...(adjuntarHistoriaClinica ? { mascotaHistoriaClinica } : {}),
       });
       const solicitudActualizada = resultado.data?.data;
       if (!solicitudActualizada) {
@@ -707,11 +747,11 @@ export const RecepcionDashboard = () => {
                   </div>
                   <Table responsive hover className="align-middle">
                     <thead>
-                      <tr><th>Fecha</th><th>Cliente</th><th>Tipo</th><th>Asunto</th><th>Estado</th><th>Acciones</th></tr>
+                      <tr><th>Fecha</th><th>Cliente</th><th>Tipo</th><th>Asunto</th><th>Historia clínica</th><th>Estado</th><th>Acciones</th></tr>
                     </thead>
                     <tbody>
                       {pqrs.length === 0 ? (
-                        <tr><td colSpan="6" className="text-center text-muted py-3">No hay PQRS registradas aún.</td></tr>
+                        <tr><td colSpan="7" className="text-center text-muted py-3">No hay PQRS registradas aún.</td></tr>
                       ) : (
                         pqrs.map((p) => (
                           <tr key={p.id}>
@@ -719,6 +759,15 @@ export const RecepcionDashboard = () => {
                             <td className="fw-semibold">{p.nombreCliente}</td>
                             <td><span className="od-chip">{p.tipo}</span></td>
                             <td>{p.asunto}</td>
+                            <td>
+                              {esSolicitudHistoriaClinica(p) ? (
+                                <Badge bg="secondary">
+                                  {p.mascotaHistoriaClinica?.nombre
+                                    ? `Solicitada · ${p.mascotaHistoriaClinica.nombre}`
+                                    : 'Solicitada'}
+                                </Badge>
+                              ) : '—'}
+                            </td>
                             <td>
                               <Badge bg={p.estado === 'Resuelto' ? 'success' : p.estado === 'En proceso' ? 'info' : 'warning'} className="rounded-pill px-3 py-1">
                                 {p.estado}
@@ -790,6 +839,41 @@ export const RecepcionDashboard = () => {
               <strong>Asunto:</strong> {pqrsSeleccionada.asunto}<br/>
               <strong>Descripción:</strong> {pqrsSeleccionada.descripcion}
             </div>
+            {esSolicitudHistoriaClinica(pqrsSeleccionada) && (
+              <Form.Group className="mb-3">
+                <Form.Label>Adjuntar historia clínica</Form.Label>
+                {pqrsSeleccionada.mascotaHistoriaClinica?.id ? (
+                  <Form.Control
+                    value={`${pqrsSeleccionada.mascotaHistoriaClinica.nombre} - ${pqrsSeleccionada.mascotaHistoriaClinica.especie}`}
+                    readOnly
+                  />
+                ) : (
+                  <>
+                    <Form.Select
+                      value={formRespuesta.mascotaHistoriaClinica}
+                      onChange={(e) => setFormRespuesta({
+                        ...formRespuesta,
+                        mascotaHistoriaClinica: e.target.value,
+                      })}
+                      disabled={cargandoMascotasHistoria || mascotasHistoriaClinica.length === 0}
+                      required={formRespuesta.estado === 'Resuelto'}
+                    >
+                      <option value="">
+                        {cargandoMascotasHistoria ? 'Cargando mascotas...' : 'Selecciona la mascota'}
+                      </option>
+                      {mascotasHistoriaClinica.map((mascota) => (
+                        <option key={mascota._id} value={mascota._id}>
+                          {mascota.nombre} - {mascota.especie}
+                        </option>
+                      ))}
+                    </Form.Select>
+                    {errorMascotasHistoria && (
+                      <Form.Text className="text-danger">{errorMascotasHistoria}</Form.Text>
+                    )}
+                  </>
+                )}
+              </Form.Group>
+            )}
             <Form.Group className="mb-3">
               <Form.Label>Estado</Form.Label>
               <Form.Select value={formRespuesta.estado} onChange={(e) => setFormRespuesta({...formRespuesta, estado: e.target.value})}>

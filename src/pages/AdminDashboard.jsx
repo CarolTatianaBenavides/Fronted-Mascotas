@@ -9,9 +9,10 @@ import { productosApi } from '../services/productos.services';
 import { categoriasApi } from '../services/categorias.services';
 import { usuariosApi } from '../services/usuarios.services';
 import { citasApi } from '../services/citas.services';
+import { mascotasApi } from '../services/mascotas.services';
 import { consultasApi } from '../services/consultas.services';
 import { tratamientosApi } from '../services/tratamientos.services';
-import { pqrsApi } from '../services/pqrs.services';
+import { esSolicitudHistoriaClinica, pqrsApi } from '../services/pqrs.services';
 import { listarTodasLasPaginas } from '../services/paginacion.services';
 
 const PRODUCTO_VACIO = {
@@ -275,6 +276,7 @@ export const AdminDashboard = () => {
   const [reintentoClinica, setReintentoClinica] = useState(0);
   const [consultasClinicas, setConsultasClinicas] = useState([]);
   const [mascotasAtendidas30Dias, setMascotasAtendidas30Dias] = useState(0);
+  const [pqrsActualizandoId, setPqrsActualizandoId] = useState(null);
 
   useEffect(() => {
     let componenteActivo = true;
@@ -460,6 +462,102 @@ export const AdminDashboard = () => {
 
   // --- ESTADOS DE USUARIOS ---
   const [busquedaUsuario, setBusquedaUsuario] = useState('');
+
+  const responderPqrs = async (solicitud) => {
+    const resultado = await Swal.fire({
+      title: 'Responder PQRS',
+      text: `${solicitud.nombreCliente} · ${solicitud.asunto}`,
+      input: 'textarea',
+      inputLabel: 'Respuesta',
+      inputPlaceholder: 'Escribe la respuesta para el cliente...',
+      inputAttributes: { maxlength: 5000 },
+      showCancelButton: true,
+      confirmButtonText: 'Enviar respuesta y resolver',
+      cancelButtonText: 'Cancelar',
+      confirmButtonColor: '#2874c8',
+      cancelButtonColor: '#6c757d',
+      inputValidator: (valor) => {
+        if (!valor?.trim()) return 'Escribe una respuesta antes de continuar.';
+        if (valor.trim().length > 5000) return 'La respuesta no puede exceder 5000 caracteres.';
+        return undefined;
+      },
+    });
+
+    if (!resultado.isConfirmed) return;
+
+    let mascotaHistoriaClinica = solicitud.mascotaHistoriaClinica?.id || '';
+    if (esSolicitudHistoriaClinica(solicitud) && !mascotaHistoriaClinica) {
+      try {
+        const mascotasCliente = await listarTodasLasPaginas(
+          (params) => mascotasApi.list({ ...params, cliente: solicitud.clienteId }),
+          'mascotas'
+        );
+        if (mascotasCliente.length === 0) {
+          throw new Error('El cliente no tiene mascotas disponibles para adjuntar su historia clínica.');
+        }
+
+        const opcionesMascotas = Object.fromEntries(
+          mascotasCliente.map((mascota) => [String(mascota._id), `${mascota.nombre} - ${mascota.especie}`])
+        );
+        const seleccionMascota = await Swal.fire({
+          title: 'Seleccionar mascota',
+          text: 'La solicitud pide una historia clínica. Elige la mascota para adjuntarla.',
+          input: 'select',
+          inputOptions: opcionesMascotas,
+          inputPlaceholder: 'Selecciona una mascota',
+          inputValue: mascotasCliente.length === 1 ? String(mascotasCliente[0]._id) : '',
+          showCancelButton: true,
+          confirmButtonText: 'Continuar',
+          cancelButtonText: 'Cancelar',
+          confirmButtonColor: '#2874c8',
+          cancelButtonColor: '#6c757d',
+          inputValidator: (valor) => valor ? undefined : 'Selecciona la mascota solicitada.',
+        });
+        if (!seleccionMascota.isConfirmed) return;
+        mascotaHistoriaClinica = seleccionMascota.value;
+      } catch (error) {
+        await Swal.fire({
+          icon: 'error',
+          title: 'No se pudo adjuntar la historia clínica',
+          text: error.message || 'No fue posible consultar las mascotas del cliente.',
+          confirmButtonColor: '#dc3545',
+        });
+        return;
+      }
+    }
+
+    setPqrsActualizandoId(solicitud.id);
+    try {
+      const respuesta = await pqrsApi.update(solicitud.id, {
+        estado: 'Resuelto',
+        respuesta: resultado.value.trim(),
+        ...(mascotaHistoriaClinica ? { mascotaHistoriaClinica } : {}),
+      });
+      const pqrsActualizada = respuesta.data?.data;
+      if (pqrsActualizada?.id !== solicitud.id || pqrsActualizada.estado !== 'Resuelto') {
+        throw new Error(respuesta.data?.msg || 'El servidor no confirmó la respuesta de la PQRS.');
+      }
+
+      setPqrs((actuales) => actuales.map((actual) =>
+        actual.id === solicitud.id ? mapearPqrsAdmin(pqrsActualizada) : actual
+      ));
+      await Swal.fire({
+        icon: 'success',
+        title: 'PQRS resuelta',
+        text: 'La respuesta quedó registrada para el cliente.',
+        confirmButtonColor: '#2874c8',
+      });
+    } catch (error) {
+      await Swal.fire({
+        icon: 'error',
+        title: 'No se pudo responder la PQRS',
+        text: error.message || 'Inténtalo de nuevo.',
+        confirmButtonColor: '#dc3545',
+      });
+    } finally {
+      setPqrsActualizandoId(null);
+    }
+  };
 
   // Funciones Inventario
   const abrirModalCrearProducto = () => {
@@ -1502,16 +1600,16 @@ export const AdminDashboard = () => {
               <thead className="table-light">
                 <tr className="small text-secondary">
                   <th>Fecha</th><th>Usuario</th><th>Tipo</th><th>Asunto</th>
-                  <th>Descripción</th><th>Respuesta</th><th>Estado</th>
+                  <th>Descripción</th><th>Historia clínica</th><th>Respuesta</th><th>Estado</th><th>Acciones</th>
                 </tr>
               </thead>
               <tbody>
                 {cargandoClinica ? (
-                  <tr><td colSpan={7} className="py-4"><Spinner size="sm" animation="border" className="me-2" />Cargando PQRS...</td></tr>
+                  <tr><td colSpan={9} className="py-4"><Spinner size="sm" animation="border" className="me-2" />Cargando PQRS...</td></tr>
                 ) : errorClinica ? (
-                  <tr><td colSpan={7} className="py-4 text-muted">No se pudieron cargar las PQRS.</td></tr>
+                  <tr><td colSpan={9} className="py-4 text-muted">No se pudieron cargar las PQRS.</td></tr>
                 ) : pqrs.length === 0 ? (
-                  <tr><td colSpan={7} className="py-4 text-muted">No hay solicitudes registradas.</td></tr>
+                  <tr><td colSpan={9} className="py-4 text-muted">No hay solicitudes registradas.</td></tr>
                 ) : pqrs.map((solicitud) => (
                   <tr key={solicitud.id}>
                     <td>{solicitud.fecha}</td>
@@ -1519,8 +1617,30 @@ export const AdminDashboard = () => {
                     <td><Badge bg="info">{solicitud.tipo}</Badge></td>
                     <td>{solicitud.asunto}</td>
                     <td className="text-break" style={{ minWidth: 240, maxWidth: 360, whiteSpace: 'pre-wrap' }}>{solicitud.descripcion}</td>
+                    <td>
+                      {esSolicitudHistoriaClinica(solicitud)
+                        ? solicitud.mascotaHistoriaClinica?.nombre
+                          ? `Solicitada · ${solicitud.mascotaHistoriaClinica.nombre}`
+                          : 'Solicitada'
+                        : '—'}
+                    </td>
                     <td className="text-break" style={{ minWidth: 240, maxWidth: 360, whiteSpace: 'pre-wrap' }}>{solicitud.respuesta || '—'}</td>
                     <td><Badge bg={solicitud.estado === 'Resuelto' ? 'success' : solicitud.estado === 'En proceso' ? 'info' : 'warning'}>{solicitud.estado}</Badge></td>
+                    <td>
+                      {solicitud.estado !== 'Resuelto' && (
+                        <Button
+                          variant="outline-primary"
+                          size="sm"
+                          className="rounded-pill px-3"
+                          onClick={() => responderPqrs(solicitud)}
+                          disabled={pqrsActualizandoId === solicitud.id}
+                        >
+                          {pqrsActualizandoId === solicitud.id ? (
+                            <><Spinner size="sm" animation="border" className="me-2" />Enviando</>
+                          ) : 'Responder'}
+                        </Button>
+                      )}
+                    </td>
                   </tr>
                 ))}
               </tbody>
