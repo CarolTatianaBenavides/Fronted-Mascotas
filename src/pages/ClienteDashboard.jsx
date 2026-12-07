@@ -144,11 +144,52 @@ const estaDentroDelPlazoCancelacion = (cita, ahora) => {
   return !Number.isFinite(fechaInicio) || fechaInicio - ahora < PLAZO_CANCELACION_CLIENTE_MS;
 };
 
+const calcularEdad = (fechaNacimiento) => {
+  if (!fechaNacimiento) return "No especificada";
+
+  const partes = String(fechaNacimiento).slice(0, 10).split("-");
+
+  const nacimiento = new Date(
+    Number(partes[0]),
+    Number(partes[1]) - 1,
+    Number(partes[2])
+  );
+
+  const hoy = new Date();
+
+  if (Number.isNaN(nacimiento.getTime()) || nacimiento > hoy) {
+    return "Fecha inválida";
+  }
+
+  let años = hoy.getFullYear() - nacimiento.getFullYear();
+  let meses = hoy.getMonth() - nacimiento.getMonth();
+
+  if (hoy.getDate() < nacimiento.getDate()) {
+    meses--;
+  }
+
+  if (meses < 0) {
+    años--;
+    meses += 12;
+  }
+
+  if (años > 0) {
+    return meses > 0
+      ? `${años} ${años === 1 ? "año" : "años"} y ${meses} ${meses === 1 ? "mes" : "meses"}`
+      : `${años} ${años === 1 ? "año" : "años"}`;
+  }
+
+  return meses > 0
+    ? `${meses} ${meses === 1 ? "mes" : "meses"}`
+    : "Menos de un mes";
+};
+
 const mapearMascota = (mascota) => ({
   ...mascota,
   id: String(mascota._id),
   especie: etiquetaEspecie(mascota.especie),
   peso: mascota.pesoKg ? `${mascota.pesoKg} kg` : "",
+  edad: calcularEdad(mascota.fechaNacimiento),
   tutor: [mascota.cliente?.usuario?.nombres, mascota.cliente?.usuario?.apellidos].filter(Boolean).join(" ")
 });
 
@@ -310,7 +351,7 @@ export default function ClienteDashboard() {
   const [cargando, setCargando] = useState(true);
   const [modalMascota, setModalMascota] = useState(false);
   const [mascotaEditando, setMascotaEditando] = useState(null);
-  const [formMascota, setFormMascota] = useState({ nombre: "", especie: "PERRO", raza: "", pesoKg: "" });
+  const [formMascota, setFormMascota] = useState({ nombre: "", especie: "PERRO", raza: "", pesoKg: "", fechaNacimiento: "" });
   const [guardandoMascota, setGuardandoMascota] = useState(false);
   const [formCita, setFormCita] = useState({ mascotaId: "", servicioId: "", sedeId: "", veterinarioId: "", fecha: "", hora: "", observaciones: "" });
   const [guardandoCita, setGuardandoCita] = useState(false);
@@ -558,13 +599,13 @@ export default function ClienteDashboard() {
 
   const abrirModalNuevaMascota = () => {
     setMascotaEditando(null);
-    setFormMascota({ nombre: "", especie: "PERRO", raza: "", pesoKg: "" });
+    setFormMascota({ nombre: "", especie: "PERRO", raza: "", pesoKg: "", fechaNacimiento: ""});
     setModalMascota(true);
   };
 
   const abrirModalEditarMascota = (m) => {
     setMascotaEditando(m.id);
-    setFormMascota({ nombre: m.nombre || "", especie: normalizarEspecie(m.especie), raza: m.raza || "", pesoKg: m.pesoKg ?? "" });
+    setFormMascota({ nombre: m.nombre || "", especie: normalizarEspecie(m.especie), raza: m.raza || "", pesoKg: m.pesoKg ?? "", fechaNacimiento: m.fechaNacimiento ? String(m.fechaNacimiento).slice(0, 10): "" });
     setModalMascota(true);
   };
 
@@ -581,7 +622,8 @@ export default function ClienteDashboard() {
       nombre: formMascota.nombre.trim(),
       especie: normalizarEspecie(formMascota.especie),
       raza: formMascota.raza.trim(),
-      ...(pesoKg !== undefined ? { pesoKg } : {})
+      ...(pesoKg !== undefined ? { pesoKg } : {}),
+      ...(formMascota.fechaNacimiento ? { fechaNacimiento: formMascota.fechaNacimiento } : {})
     };
     try {
       if (mascotaEditando) {
@@ -919,7 +961,7 @@ export default function ClienteDashboard() {
                       </div>
                       <hr style={{ borderColor: "#e2e8f0" }} />
                       <div style={{ fontSize: "0.9rem", textAlign: "left" }}>
-                        <p className="mb-2"><strong>Edad:</strong> No especificada</p>
+                        <p className="mb-2"><strong>Edad:</strong> {m.edad || "No especificada"}</p>
                         <p className="mb-2"><strong>Peso:</strong> {m.peso || "No registrado"}</p>
                         <p className="mb-3"><strong>Tutor:</strong> {m.tutor || usuario.nombre}</p>
                       </div>
@@ -1375,6 +1417,23 @@ export default function ClienteDashboard() {
                   <label className="form-label small fw-bold">Peso (kg)</label>
                   <input type="number" min="0" step="0.1" className="form-control form-control-sm rounded-3" value={formMascota.pesoKg} onChange={(e) => setFormMascota({ ...formMascota, pesoKg: e.target.value })} placeholder="Ej: 12.5" />
                 </div>
+              </div>
+              <div className="mb-3">
+                <label className="form-label small fw-bold">
+                  Fecha de nacimiento
+                </label>
+                <input
+                  type="date"
+                  className="form-control form-control-sm rounded-3"
+                  value={formMascota.fechaNacimiento}
+                  max={new Date().toLocaleDateString("en-CA")}
+                  onChange={(e) =>
+                    setFormMascota({
+                      ...formMascota,
+                      fechaNacimiento: e.target.value
+                    })
+                  }
+                />
               </div>
               <div className="d-flex justify-content-end gap-2 pt-2 border-top">
                 <button type="button" onClick={() => setModalMascota(false)} className="btn btn-light btn-sm fw-bold rounded-pill px-3">Cancelar</button>
