@@ -9,6 +9,8 @@ export const citasApi = {
 
   update: (id, data) => apiClient.put(`/citas/${id}`, data),
 
+  updateState: (id, estado) => apiClient.patch(`/citas/${id}/estado`, { estado }),
+
   cancel: (id, motivoCancelacion) =>
     apiClient.patch(`/citas/${id}/cancelar`, { motivoCancelacion }),
 };

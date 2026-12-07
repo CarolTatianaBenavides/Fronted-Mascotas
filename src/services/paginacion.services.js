@@ -5,7 +5,11 @@ export const listarTodasLasPaginas = async (listar, nombreColeccion) => {
     throw new Error(`El backend devolvió un formato inesperado para ${nombreColeccion}.`);
   }
 
-  const totalPaginas = Number(primeraPagina.totalPaginas);
+  const totalPaginas = Number(
+    primeraPagina.totalPaginas ??
+    primeraPagina.paginacion?.totalPaginas ??
+    primeraPagina.totalPages
+  );
   if (!Number.isInteger(totalPaginas) || totalPaginas < 0) {
     throw new Error(`El backend devolvió una paginación inválida para ${nombreColeccion}.`);
   }

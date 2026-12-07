@@ -1,34 +1,22 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, useCallback } from 'react';
 import { Row, Col, Card, Table, Button, Badge, Form, Modal, ProgressBar, Alert } from 'react-bootstrap';
 import { useNavigate } from 'react-router-dom';
 import Swal from 'sweetalert2';
-import { clearAuthSession, MOCK_API_URL } from '../services/api.js';
+import { clearAuthSession } from '../services/api.js';
 import { citasApi } from '../services/citas.services.js';
 import { mascotasApi } from '../services/mascotas.services.js';
 import { consultasApi } from '../services/consultas.services.js';
 import { tratamientosApi } from '../services/tratamientos.services.js';
 import { listarTodasLasPaginas } from '../services/paginacion.services.js';
-
-/* ===================== DISPONIBILIDAD EN JSON SERVER ===================== */
-const API_URL = MOCK_API_URL;
-
-const api = {
-  get: async (recurso) => {
-    const respuesta = await fetch(`${API_URL}/${recurso}`);
-    if (!respuesta.ok) throw new Error(`Error al consultar ${recurso}`);
-    return respuesta.json();
-  },
-  patchDisponibilidad: async (datos) => {
-    const respuesta = await fetch(`${API_URL}/disponibilidad`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(datos) });
-    if (!respuesta.ok) throw new Error('Error al actualizar disponibilidad');
-    return respuesta.json();
-  }
-};
+import { disponibilidadApi } from '../services/disponibilidad.services.js';
+import { atencionesInternasApi } from '../services/atencionesInternas.services.js';
 
 const ESTADOS_CITA = {
   PROGRAMADA: 'Pendiente',
   CONFIRMADA: 'Confirmada',
-  ATENDIDA: 'Completada',
+  LLEGO: 'Llegó',
+  EN_ATENCION: 'En atención',
+  ATENDIDA: 'Atendida',
   NO_ASISTIO: 'No asistió',
   CANCELADA: 'Cancelada',
 };
@@ -51,6 +39,7 @@ const mapearMascotaVet = (mascota) => {
     OTRO: 'Otro',
   };
   const sexos = { MACHO: 'Macho', HEMBRA: 'Hembra', DESCONOCIDO: '—' };
+  const nivelesManejo = { NORMAL: 'Normal', AGRESIVA: 'Agresiva', TEMEROSA: 'Temerosa', ESPECIAL: 'Especial' };
 
   return {
     ...mascota,
@@ -62,8 +51,10 @@ const mapearMascotaVet = (mascota) => {
     peso: mascota.pesoKg ? `${mascota.pesoKg} kg` : '—',
     tutor: tutor || 'Sin tutor',
     telefono: mascota.cliente?.usuario?.telefono || 'Sin teléfono',
-    vacunas: '—',
-    alergias: mascota.manejoEspecial?.observaciones || '—',
+    manejoEspecial: [
+      mascota.manejoEspecial?.nivel && nivelesManejo[mascota.manejoEspecial.nivel],
+      mascota.manejoEspecial?.observaciones,
+    ].filter(Boolean).join(' — ') || '—',
   };
 };
 
@@ -83,8 +74,8 @@ const mapearCitaVet = (cita) => {
     motivo: cita.servicio?.nombre || cita.observaciones || 'Consulta general',
     estado: ESTADOS_CITA[cita.estado] || cita.estado || 'Pendiente',
     nota: cita.observaciones || '',
-    sugerencia: null,
     tutor: nombrePersona(cliente.usuario) || 'Sin tutor',
+    sedeNombre: cita.sede?.nombre || 'Sede no disponible',
   };
 };
 
@@ -109,6 +100,28 @@ const mapearTratamientoVet = (tratamiento) => ({
   duracionDias: Number(tratamiento.duracionDias || 0),
 });
 
+const mapearAtencionInternaVet = (atencion) => ({
+  ...atencion,
+  id: String(atencion._id || atencion.id || ''),
+  mascotaId: String(atencion.mascota?._id || atencion.mascota || ''),
+  mascotaNombre: atencion.mascota?.nombre || 'Mascota',
+  dueno: nombrePersona(atencion.cliente?.usuario) || 'Sin tutor',
+  estadoEtiqueta: {
+    PENDIENTE: 'Pendiente',
+    EN_ATENCION: 'En atención',
+    ATENDIDA: 'Atendida',
+    CANCELADA: 'Cancelada',
+  }[atencion.estado] || atencion.estado,
+});
+
+const leerUsuarioActual = () => {
+  try {
+    return JSON.parse(localStorage.getItem('usuario') || 'null');
+  } catch {
+    return null;
+  }
+};
+
 /* ===================== HELPERS ===================== */
 const pad = (n) => String(n).padStart(2, '0');
 const fmtISO = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -117,6 +130,10 @@ const addDias = (iso, n) => { const d = parseISO(iso); d.setDate(d.getDate() + n
 const aMin = (h) => { const [a, b] = h.split(':').map(Number); return a * 60 + b; };
 const fmtHora = (h) => { const [a, b] = h.split(':').map(Number); return `${pad(a % 12 || 12)}:${pad(b)} ${a >= 12 ? 'PM' : 'AM'}`; };
 const fmtFecha = (iso) => parseISO(iso).toLocaleDateString('es-CO', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+const puedeMarcarInasistencia = (cita) => {
+  const inicio = new Date(`${cita.fecha}T${cita.hora}:00`);
+  return !Number.isNaN(inicio.getTime()) && inicio.getTime() <= Date.now();
+};
 const DIAS = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
 const HOY = fmtISO(new Date());
 
@@ -125,7 +142,6 @@ const FotoConFallback = ({ srcs, ...props }) => {
   if (i >= srcs.length) return null;
   return <img {...props} src={srcs[i]} onError={() => setI(i + 1)} />;
 };
-const DOCTOR_SRCS = ['/Dr.Alejandro.png', '/Dr.Alejandro.jpg', '/Dr.Alejandro.jpeg', '/Dr.Alejandro.webp'];
 const BARRA_SRCS = ['/Barra.jpeg', '/barra.jpeg', '/Barra.jpg', '/Barra.png', '/Barra.webp'];
 
 /* ===================== NOTIFICACIONES TOAST ===================== */
@@ -136,9 +152,9 @@ const Toast = Swal.mixin({
 const mostrarNotificacion = (icon, texto) => Toast.fire({ icon, title: texto });
 
 /* ===================== COMPONENTE REUTILIZABLE: TARJETAS DE RESUMEN ===================== */
-const ResumenGeneral = ({ citasHoy, solicitudes, urgenciasPend, mascotas }) => {
+const ResumenGeneral = ({ totalCitas, citasHoy, solicitudes, urgenciasPend, mascotas }) => {
   const tarjetas = [
-    { titulo: 'Citas para hoy', cantidad: citasHoy.length, icono: '📋', color: '#2563eb', fondo: '#eff6ff' },
+    { titulo: 'Citas asignadas', cantidad: totalCitas, detalle: `${citasHoy.length} para hoy`, icono: '📋', color: '#2563eb', fondo: '#eff6ff' },
     { titulo: 'Pendientes de confirmación', cantidad: solicitudes.length, icono: '🔔', color: '#d97706', fondo: '#fffbeb' },
     { titulo: 'Urgencias activas', cantidad: urgenciasPend, icono: '🚨', color: '#dc2626', fondo: '#fef2f2' },
     { titulo: 'Pacientes registrados', cantidad: mascotas.length, icono: '🐾', color: '#059669', fondo: '#ecfdf5' }
@@ -159,6 +175,7 @@ const ResumenGeneral = ({ citasHoy, solicitudes, urgenciasPend, mascotas }) => {
                 <div>
                   <small className="fw-semibold text-secondary text-uppercase" style={{ fontSize: '11px', letterSpacing: '0.5px' }}>{item.titulo}</small>
                   <h2 className="fw-bold mb-0 mt-1" style={{ color: item.color }}>{item.cantidad}</h2>
+                  {item.detalle && <small className="text-muted">{item.detalle}</small>}
                 </div>
                 <div className="rounded-3 d-flex align-items-center justify-content-center shadow-sm" style={{ width: 48, height: 48, background: '#ffffff', fontSize: 22 }}>
                   {item.icono}
@@ -189,12 +206,27 @@ const BANNER_TEXTOS = {
   agenda: ['Mi Agenda', 'Revisa, confirma y reprograma tus citas.'],
   pacientes: ['Pacientes', 'Consulta el expediente de cada mascota.'],
   historial: ['Historial Clínico', 'Todas tus consultas registradas en un solo lugar.'],
+  atenciones: ['Atenciones internas', 'Gestiona las consultas internas asignadas a tu perfil.'],
   tratamientos: ['Tratamientos', 'Controla la medicación y el progreso de cada paciente.'],
   disponibilidad: ['Disponibilidad', 'Configura tu horario, estado y bloqueos.']
 };
 
-const colorEstado = { 'Pendiente': 'warning', 'Confirmada': 'primary', 'Completada': 'success', 'No asistió': 'secondary', 'Cancelada': 'dark' };
+const colorEstado = { 'Pendiente': 'warning', 'Confirmada': 'primary', 'Llegó': 'info', 'En atención': 'primary', 'Atendida': 'success', 'No asistió': 'secondary', 'Cancelada': 'dark' };
 const colorMotivo = { 'Vacunación': 'primary', 'Urgencia': 'danger', 'Consulta': 'success', 'Chequeo': 'info', 'Control': 'secondary', 'Cirugía': 'dark' };
+const EstadoRecurso = ({ cargando, error, onReintentar }) => {
+  if (error) {
+    return (
+      <Alert variant="danger" className="d-flex justify-content-between align-items-center flex-wrap gap-2">
+        <span>{error}</span>
+        <Button variant="outline-danger" size="sm" onClick={onReintentar}>Reintentar</Button>
+      </Alert>
+    );
+  }
+  if (cargando) {
+    return <div className="text-muted small py-2"><span className="spinner-border spinner-border-sm me-2" role="status" />Cargando datos...</div>;
+  }
+  return null;
+};
 const CONSULTA_VACIA = {
   peso: '',
   temperatura: '',
@@ -208,10 +240,16 @@ const CONSULTA_VACIA = {
 /* ===================== COMPONENTE PRINCIPAL ===================== */
 export const VetDashboard = () => {
   const navigate = useNavigate();
+  const usuarioActual = useMemo(leerUsuarioActual, []);
+  const nombreActual = usuarioActual?.nombre || usuarioActual?.correo || 'Veterinario';
   const [seccionActiva, setSeccionActiva] = useState('dashboard');
-  const [cargando, setCargando] = useState(true);
-  const [errorCarga, setErrorCarga] = useState('');
-  const [reintentoCarga, setReintentoCarga] = useState(0);
+  const [cargando, setCargando] = useState({
+    mascotas: true, citas: true, consultas: true, tratamientos: true, atenciones: true
+  });
+  const [erroresCarga, setErroresCarga] = useState({});
+  const [atencionesInternas, setAtencionesInternas] = useState([]);
+  const [cargandoDisponibilidad, setCargandoDisponibilidad] = useState(true);
+  const [guardandoDisponibilidad, setGuardandoDisponibilidad] = useState(false);
   const [errorDisponibilidad, setErrorDisponibilidad] = useState('');
 
   const [mascotas, setMascotas] = useState([]);
@@ -222,93 +260,102 @@ export const VetDashboard = () => {
   const [busqueda, setBusqueda] = useState('');
   const [filtroAgenda, setFiltroAgenda] = useState('Todas');
   const [busquedaAgenda, setBusquedaAgenda] = useState('');
-  const [verSoloAtendidos, setVerSoloAtendidos] = useState(true);
+  const [verSoloAtendidos, setVerSoloAtendidos] = useState(false);
   const [busquedaHist, setBusquedaHist] = useState('');
   const [filtroTrat, setFiltroTrat] = useState('Todos');
 
   const [mesVista, setMesVista] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1));
-  const cambiarMes = (n) => setMesVista((d) => new Date(d.getFullYear(), d.getMonth() + n, 1));
-  const irAHoy = () => setMesVista(new Date(new Date().getFullYear(), new Date().getMonth(), 1));
 
-  const [estadoVet, setEstadoVet] = useState('disponible');
+  const [estadoVet, setEstadoVet] = useState('');
   const [horario, setHorario] = useState({});
-  const [almuerzo, setAlmuerzo] = useState({ inicio: '12:00', fin: '13:00' });
+  const [almuerzo, setAlmuerzo] = useState({ inicio: '', fin: '' });
   const [duracion, setDuracion] = useState(30);
-  const [aceptaUrgencias, setAceptaUrgencias] = useState(true);
+  const [aceptaUrgencias, setAceptaUrgencias] = useState(false);
   const [bloqueos, setBloqueos] = useState([]);
-  const [nuevoBloqueo, setNuevoBloqueo] = useState({ fecha: HOY, inicio: '08:00', fin: '10:00', motivo: '' });
+  const [nuevoBloqueo, setNuevoBloqueo] = useState({ fecha: HOY, inicio: '', fin: '', motivo: '' });
 
   const [modal, setModal] = useState(null);
+  const [modalAtencionInterna, setModalAtencionInterna] = useState(false);
+  const [formAtencionInterna, setFormAtencionInterna] = useState({
+    mascota: '', motivo: '', diagnostico: '', notas: '', costo: ''
+  });
+  const [guardandoAtencionInterna, setGuardandoAtencionInterna] = useState(false);
+  const [actualizandoCita, setActualizandoCita] = useState({});
+  const [actualizandoAtencion, setActualizandoAtencion] = useState({});
   const medVacio = { nombre: '', dosis: '', frecuencia: '', duracionDias: 5, via: 'Oral', indicaciones: '' };
   const [formConsulta, setFormConsulta] = useState({ ...CONSULTA_VACIA });
   const [erroresForm, setErroresForm] = useState({});
   const [guardandoConsulta, setGuardandoConsulta] = useState(false);
 
-  useEffect(() => {
-    let componenteActivo = true;
-    const cargarDatos = async () => {
-      try {
-        setCargando(true);
-        const [mascotasDB, citasDB, consultasDB, tratamientosDB] = await Promise.all([
-          listarTodasLasPaginas(mascotasApi.list, 'mascotas'),
-          listarTodasLasPaginas(citasApi.list, 'citas'),
-          listarTodasLasPaginas(consultasApi.list, 'consultas'),
-          listarTodasLasPaginas(tratamientosApi.list, 'tratamientos'),
-        ]);
-        if (!componenteActivo) return;
-        setMascotas(mascotasDB.map(mapearMascotaVet));
-        setCitas(citasDB.map(mapearCitaVet));
-        setConsultas(consultasDB.map(mapearConsultaVet));
-        setTratamientos(tratamientosDB.map(mapearTratamientoVet));
-        setErrorCarga('');
-      } catch (error) {
-        if (componenteActivo) {
-          setErrorCarga(error.message || 'No se pudieron cargar los datos veterinarios.');
-        }
-      } finally {
-        if (componenteActivo) setCargando(false);
+  const cargarRecurso = useCallback(async (recurso) => {
+    setCargando((actual) => ({ ...actual, [recurso]: true }));
+    setErroresCarga((actual) => ({ ...actual, [recurso]: '' }));
+    try {
+      if (recurso === 'mascotas') {
+        const lista = await listarTodasLasPaginas(mascotasApi.list, 'mascotas');
+        setMascotas(lista.map(mapearMascotaVet));
+      } else if (recurso === 'citas') {
+        const lista = await listarTodasLasPaginas(citasApi.list, 'citas');
+        setCitas(lista.map(mapearCitaVet));
+      } else if (recurso === 'consultas') {
+        const lista = await listarTodasLasPaginas(consultasApi.list, 'consultas');
+        setConsultas(lista.map(mapearConsultaVet));
+      } else if (recurso === 'tratamientos') {
+        const lista = await listarTodasLasPaginas(tratamientosApi.list, 'tratamientos');
+        setTratamientos(lista.map(mapearTratamientoVet));
+      } else if (recurso === 'atenciones') {
+        const lista = await listarTodasLasPaginas(atencionesInternasApi.list, 'atenciones');
+        setAtencionesInternas(lista.map(mapearAtencionInternaVet));
       }
-    };
-    cargarDatos();
-    return () => {
-      componenteActivo = false;
-    };
-  }, [reintentoCarga]);
+    } catch (error) {
+      setErroresCarga((actual) => ({
+        ...actual,
+        [recurso]: error.message || `No se pudieron cargar ${recurso}.`
+      }));
+    } finally {
+      setCargando((actual) => ({ ...actual, [recurso]: false }));
+    }
+  }, []);
 
   useEffect(() => {
-    let componenteActivo = true;
-    const cargarDisponibilidad = async () => {
-      try {
-        const disponibilidadDB = await api.get('disponibilidad');
-        if (!componenteActivo || !disponibilidadDB) return;
-        setEstadoVet(disponibilidadDB.estadoVet || 'disponible');
-        setHorario(disponibilidadDB.horario || {});
-        setAlmuerzo(disponibilidadDB.almuerzo || { inicio: '12:00', fin: '13:00' });
-        setDuracion(disponibilidadDB.duracion || 30);
-        setAceptaUrgencias(disponibilidadDB.aceptaUrgencias ?? true);
-        setBloqueos(disponibilidadDB.bloqueos || []);
-        setErrorDisponibilidad('');
-      } catch (error) {
-        if (componenteActivo) {
-          setErrorDisponibilidad(error.message || 'No se pudo cargar la disponibilidad de JSON Server.');
-        }
-      }
-    };
-    cargarDisponibilidad();
-    return () => {
-      componenteActivo = false;
-    };
+    ['mascotas', 'citas', 'consultas', 'tratamientos', 'atenciones'].forEach(cargarRecurso);
+  }, [cargarRecurso]);
+
+  const cargarDisponibilidad = useCallback(async () => {
+    setCargandoDisponibilidad(true);
+    setErrorDisponibilidad('');
+    try {
+      const respuesta = await disponibilidadApi.getConfiguration();
+      const configuracion = respuesta.data?.data;
+      if (!configuracion) throw new Error('El backend no devolvió la configuración de disponibilidad.');
+      setEstadoVet(configuracion.estadoVet);
+      setHorario(configuracion.horario || {});
+      setAlmuerzo(configuracion.almuerzo || { inicio: '', fin: '' });
+      setDuracion(configuracion.duracion || 30);
+      setAceptaUrgencias(Boolean(configuracion.aceptaUrgencias));
+      setBloqueos((configuracion.bloqueos || []).map((bloqueo, indice) => ({
+        ...bloqueo,
+        id: String(bloqueo.id || indice)
+      })));
+    } catch (error) {
+      setErrorDisponibilidad(error.message || 'No se pudo cargar la disponibilidad.');
+    } finally {
+      setCargandoDisponibilidad(false);
+    }
   }, []);
+
+  useEffect(() => {
+    cargarDisponibilidad();
+  }, [cargarDisponibilidad]);
 
   useEffect(() => {
     let componenteActivo = true;
     const id = setInterval(async () => {
       try {
-        const citasActualizadas = await listarTodasLasPaginas(citasApi.list, 'citas');
-        if (componenteActivo) setCitas(citasActualizadas.map(mapearCitaVet));
+        if (componenteActivo) await cargarRecurso('citas');
       } catch (error) {
         if (componenteActivo) {
-          setErrorCarga(error.message || 'No se pudo actualizar la agenda.');
+          setErroresCarga((actual) => ({ ...actual, citas: error.message || 'No se pudo actualizar la agenda.' }));
         }
       }
     }, 15000);
@@ -316,13 +363,91 @@ export const VetDashboard = () => {
       componenteActivo = false;
       clearInterval(id);
     };
-  }, []);
+  }, [cargarRecurso]);
 
   const guardarDisponibilidad = async () => {
+    setGuardandoDisponibilidad(true);
     try {
-      await api.patchDisponibilidad({ estadoVet, horario, almuerzo, duracion, aceptaUrgencias, bloqueos });
+      const configuracion = {
+        estadoVet,
+        horario,
+        almuerzo: almuerzo.inicio && almuerzo.fin ? almuerzo : null,
+        duracion,
+        aceptaUrgencias,
+        bloqueos: bloqueos.map(({ fecha, inicio, fin, motivo }) => ({ fecha, inicio, fin, motivo }))
+      };
+      const respuesta = await disponibilidadApi.updateConfiguration(configuracion);
+      if (!respuesta.data?.data) throw new Error('El servidor no devolvió la disponibilidad actualizada.');
       mostrarNotificacion('success', 'Disponibilidad actualizada correctamente.');
-    } catch { mostrarNotificacion('error', 'No se pudo guardar la disponibilidad.'); }
+    } catch (error) {
+      mostrarNotificacion('error', error.message || 'No se pudo guardar la disponibilidad.');
+    } finally {
+      setGuardandoDisponibilidad(false);
+    }
+  };
+
+  const cambiarEstadoCita = async (cita, estado) => {
+    setActualizandoCita((actual) => ({ ...actual, [cita.id]: true }));
+    try {
+      const respuesta = await citasApi.updateState(cita.id, estado);
+      const citaActualizada = respuesta.data?.data;
+      if (!citaActualizada) throw new Error('El servidor no devolvió la cita actualizada.');
+      setCitas((actuales) => actuales.map((item) =>
+        item.id === cita.id ? mapearCitaVet(citaActualizada) : item
+      ));
+      mostrarNotificacion('success', `Cita actualizada: ${ESTADOS_CITA[estado]}.`);
+    } catch (error) {
+      mostrarNotificacion('error', error.message || 'No se pudo cambiar el estado de la cita.');
+    } finally {
+      setActualizandoCita((actual) => ({ ...actual, [cita.id]: false }));
+    }
+  };
+
+  const guardarAtencionInterna = async (e) => {
+    e.preventDefault();
+    const costo = Number(formAtencionInterna.costo);
+    if (!formAtencionInterna.mascota || !formAtencionInterna.motivo.trim() ||
+      !Number.isFinite(costo) || costo < 0) {
+      mostrarNotificacion('warning', 'Completa mascota, motivo y costo válido.');
+      return;
+    }
+    setGuardandoAtencionInterna(true);
+    try {
+      const respuesta = await atencionesInternasApi.create({
+        mascota: formAtencionInterna.mascota,
+        motivo: formAtencionInterna.motivo.trim(),
+        diagnostico: formAtencionInterna.diagnostico.trim(),
+        notas: formAtencionInterna.notas.trim(),
+        costo
+      });
+      const atencion = respuesta.data?.data;
+      if (!atencion) throw new Error('El servidor no devolvió la atención interna.');
+      setAtencionesInternas((actuales) => [mapearAtencionInternaVet(atencion), ...actuales]);
+      setModalAtencionInterna(false);
+      setFormAtencionInterna({ mascota: '', motivo: '', diagnostico: '', notas: '', costo: '' });
+      mostrarNotificacion('success', 'Atención interna registrada.');
+    } catch (error) {
+      mostrarNotificacion('error', error.message || 'No se pudo registrar la atención interna.');
+    } finally {
+      setGuardandoAtencionInterna(false);
+    }
+  };
+
+  const cambiarEstadoAtencion = async (atencion, estado) => {
+    setActualizandoAtencion((actual) => ({ ...actual, [atencion.id]: true }));
+    try {
+      const respuesta = await atencionesInternasApi.updateState(atencion.id, estado);
+      const atencionActualizada = respuesta.data?.data;
+      if (!atencionActualizada) throw new Error('El servidor no devolvió la atención actualizada.');
+      setAtencionesInternas((actuales) => actuales.map((item) =>
+        item.id === atencion.id ? mapearAtencionInternaVet(atencionActualizada) : item
+      ));
+      mostrarNotificacion('success', 'Estado de la atención interna actualizado.');
+    } catch (error) {
+      mostrarNotificacion('error', error.message || 'No se pudo cambiar el estado de la atención.');
+    } finally {
+      setActualizandoAtencion((actual) => ({ ...actual, [atencion.id]: false }));
+    }
   };
 
   const guardarConsulta = async () => {
@@ -377,15 +502,10 @@ export const VetDashboard = () => {
 
       setConsultas((actuales) => [mapearConsultaVet(consultaGuardada), ...actuales]);
       setCitas((actuales) => actuales.map((cita) =>
-        cita.id === c.id ? { ...cita, estado: 'Completada' } : cita
+        cita.id === c.id ? { ...cita, estado: 'Atendida' } : cita
       ));
       if (meds.length > 0) {
-        try {
-          const tratamientosActualizados = await listarTodasLasPaginas(tratamientosApi.list, 'tratamientos');
-          setTratamientos(tratamientosActualizados.map(mapearTratamientoVet));
-        } catch (error) {
-          setErrorCarga(`Consulta registrada, pero no se pudo actualizar la lista de tratamientos: ${error.message}`);
-        }
+        await cargarRecurso('tratamientos');
       }
       setModal(null); setFormConsulta({ ...CONSULTA_VACIA });
       mostrarNotificacion('success', `Consulta de ${mascotaDe(c.mascotaId).nombre} finalizada y guardada.`);
@@ -413,10 +533,10 @@ export const VetDashboard = () => {
   const setMed = (i, campo, valor) => setFormConsulta((f) => ({ ...f, medicamentos: f.medicamentos.map((m, k) => (k === i ? { ...m, [campo]: valor } : m)) }));
 
   /* ===================== DERIVADOS ===================== */
-  const mascotaDe = (id) => mascotas.find((m) => m.id === id) || {};
+  const mascotaDe = useCallback((id) => mascotas.find((m) => m.id === id) || {}, [mascotas]);
   const citasHoy = citas.filter((c) => c.fecha === HOY).sort((a, b) => a.hora.localeCompare(b.hora));
   const solicitudes = citas.filter((c) => c.estado === 'Pendiente').sort((a, b) => (a.fecha + a.hora).localeCompare(b.fecha + b.hora));
-  const proxima = citas.filter((c) => ['Confirmada', 'Pendiente'].includes(c.estado) && (c.fecha + c.hora) >= (HOY + '00:00')).sort((a, b) => (a.fecha + a.hora).localeCompare(b.fecha + b.hora))[0];
+  const proxima = citas.filter((c) => ['Confirmada', 'Pendiente', 'Llegó', 'En atención'].includes(c.estado) && (c.fecha + c.hora) >= (HOY + '00:00')).sort((a, b) => (a.fecha + a.hora).localeCompare(b.fecha + b.hora))[0];
   
   const agendaFiltrada = citas.filter((c) => {
     const coincideEstado = filtroAgenda === 'Todas' || c.estado === filtroAgenda;
@@ -429,14 +549,19 @@ export const VetDashboard = () => {
     const m = mascotaDe(h.mascotaId);
     const t = busquedaHist.toLowerCase();
     return !t || [m.nombre, m.tutor, h.diagnostico, h.motivo].join(' ').toLowerCase().includes(t);
-  }).sort((a, b) => (b.fecha + b.hora).localeCompare(a.fecha + a.hora)), [consultas, busquedaHist]);
+  }).sort((a, b) => (b.fecha + b.hora).localeCompare(a.fecha + a.hora)), [consultas, busquedaHist, mascotaDe]);
 
-  const idsAtendidos = new Set(consultas.map((c) => c.mascotaId));
+  const idsAtendidos = new Set([
+    ...consultas.map((consulta) => consulta.mascotaId),
+    ...atencionesInternas.filter((atencion) => atencion.estado === 'ATENDIDA').map((atencion) => atencion.mascotaId),
+  ]);
   const pacientesVista = mascotas.filter((m) => (verSoloAtendidos ? idsAtendidos.has(m.id) : true));
-  const urgenciasPend = citas.filter((c) => c.motivo === 'Urgencia' && !['Completada', 'No asistió', 'Cancelada'].includes(c.estado)).length;
+  const urgenciasPend = citas.filter((c) => c.motivo.toLowerCase().includes('urgencia') && !['Atendida', 'No asistió', 'Cancelada'].includes(c.estado)).length +
+    atencionesInternas.filter((atencion) => atencion.motivo.toLowerCase().includes('urgencia') && !['ATENDIDA', 'CANCELADA'].includes(atencion.estado)).length;
   
   const perros = consultas.filter((c) => mascotaDe(c.mascotaId).especie?.includes('Perro')).length;
-  const gatos = consultas.length - perros;
+  const gatos = consultas.filter((consulta) => mascotaDe(consulta.mascotaId).especie === 'Gato').length;
+  const totalAtenciones = consultas.length + atencionesInternas.filter((atencion) => atencion.estado === 'ATENDIDA').length;
   const pct = (n) => (consultas.length ? Math.round((n / consultas.length) * 100) : 0);
 
   const diasTrat = (t) => {
@@ -445,7 +570,6 @@ export const VetDashboard = () => {
   };
   const tratFiltrados = tratamientos.filter((t) => filtroTrat === 'Todos' || t.estado === filtroTrat);
 
-  const hoyD = mesVista;
   const offset = (mesVista.getDay() + 6) % 7;
   const diasMes = new Date(mesVista.getFullYear(), mesVista.getMonth() + 1, 0).getDate();
   const celdas = [...Array(offset).fill(null), ...Array.from({ length: diasMes }, (_, i) => i + 1)];
@@ -453,7 +577,8 @@ export const VetDashboard = () => {
 
   const menu = [
     ['dashboard', '📊 Panel de control'], ['agenda', '📅 Mi Agenda'], ['pacientes', '🐾 Pacientes'],
-    ['historial', '🩺 Historial Clínico'], ['tratamientos', '💉 Tratamientos'], ['disponibilidad', '⚙️ Disponibilidad']
+    ['historial', '🩺 Historial Clínico'], ['atenciones', '📝 Atenciones internas'],
+    ['tratamientos', '💉 Tratamientos'], ['disponibilidad', '⚙️ Disponibilidad']
   ];
 
   // 👉 FUNCIÓN PARA CERRAR SESIÓN CON SWEETALERT
@@ -477,19 +602,33 @@ export const VetDashboard = () => {
     });
   };
 
-  const reintentarCarga = () => {
-    setErrorCarga('');
-    setCargando(true);
-    setReintentoCarga((actual) => actual + 1);
+  const reintentarCarga = (recurso) => cargarRecurso(recurso);
+  const exportarHistorial = () => {
+    const escapar = (valor) => `"${String(valor ?? '').replace(/"/g, '""')}"`;
+    const filas = [
+      ['Fecha', 'Hora', 'Mascota', 'Tutor', 'Motivo', 'Diagnóstico', 'Tratamiento', 'Medicamentos', 'Próximo control'],
+      ...consultasFiltradas.map((consulta) => {
+        const mascota = mascotaDe(consulta.mascotaId);
+        return [
+          consulta.fecha,
+          consulta.hora,
+          mascota.nombre,
+          mascota.tutor,
+          consulta.motivo,
+          consulta.diagnostico,
+          consulta.tratamiento,
+          (consulta.medicamentos || []).map((medicamento) => medicamento.nombre).join(', '),
+          consulta.proximoControl,
+        ];
+      }),
+    ];
+    const contenido = filas.map((fila) => fila.map(escapar).join(',')).join('\r\n');
+    const enlace = document.createElement('a');
+    enlace.href = URL.createObjectURL(new Blob([`\uFEFF${contenido}`], { type: 'text/csv;charset=utf-8' }));
+    enlace.download = `historial-clinico-${HOY}.csv`;
+    enlace.click();
+    URL.revokeObjectURL(enlace.href);
   };
-
-  if (cargando) {
-    return (
-      <div className="d-flex justify-content-center align-items-center min-vh-100" style={{ backgroundColor: '#f0f4f8' }}>
-        <div className="text-center"><div className="spinner-border text-primary mb-3" style={{ width: '3rem', height: '3rem' }} role="status"></div><h5 className="text-primary fw-bold">Cargando panel veterinario...</h5></div>
-      </div>
-    );
-  }
 
   /* ===================== RENDER ===================== */
   return (
@@ -614,29 +753,28 @@ export const VetDashboard = () => {
           <div className="d-flex align-items-center gap-3">
             <div className="d-flex align-items-center gap-3 bg-white px-3 py-2 rounded-4 shadow-sm border">
               <div className="text-end">
-                <strong className="d-block text-dark small">Dr. Carlos Veterinario</strong>
-                <small className="text-muted d-block" style={{ fontSize: '11px' }}>Medicina General</small>
+                  <strong className="d-block text-dark small">{nombreActual}</strong>
+                  <small className="text-muted d-block" style={{ fontSize: '11px' }}>Veterinario</small>
                 <Badge bg={estadoVet === 'disponible' ? 'success' : estadoVet === 'cirugia' ? 'danger' : 'warning'} className="rounded-pill" style={{ fontSize: '10px' }}>
-                  {estadoVet === 'disponible' ? 'Disponible' : estadoVet === 'cirugia' ? 'En cirugía' : 'En descanso'}
+                  {cargandoDisponibilidad ? 'Cargando disponibilidad' : errorDisponibilidad ? 'Disponibilidad no cargada' : estadoVet === 'disponible' ? 'Disponible' : estadoVet === 'cirugia' ? 'En cirugía' : estadoVet === 'descanso' ? 'En descanso' : 'No disponible'}
                 </Badge>
               </div>
-              <FotoConFallback srcs={DOCTOR_SRCS} alt="Doctor" className="rounded-circle border" style={{ width: '45px', height: '45px', objectFit: 'cover', objectPosition: 'top' }} />
+              <div className="rounded-circle bg-primary text-white d-flex align-items-center justify-content-center fw-bold" style={{ width: '45px', height: '45px' }}>
+                {nombreActual.charAt(0).toUpperCase()}
+              </div>
             </div>
           </div>
         </div>
 
         <Banner titulo={seccionActiva === 'dashboard' ? 'Panel de Gestión Veterinaria' : BANNER_TEXTOS[seccionActiva][0]} subtitulo={seccionActiva === 'dashboard' ? (solicitudes.length > 0 ? `Tienes ${solicitudes.length} cita(s) pendiente(s) de confirmación por Recepción.` : 'Aquí tienes un resumen de tus citas y actividades asignadas.') : BANNER_TEXTOS[seccionActiva][1]} />
-        {errorCarga && (
-          <Alert variant="danger" dismissible onClose={() => setErrorCarga('')}>
-            <div className="d-flex justify-content-between align-items-center flex-wrap gap-2">
-              <span>{errorCarga}</span>
-              <Button variant="outline-danger" size="sm" onClick={reintentarCarga}>Reintentar</Button>
-            </div>
-          </Alert>
-        )}
-
+        {seccionActiva === 'dashboard' && <>
+          <EstadoRecurso cargando={cargando.citas} error={erroresCarga.citas} onReintentar={() => reintentarCarga('citas')} />
+          <EstadoRecurso cargando={cargando.mascotas} error={erroresCarga.mascotas} onReintentar={() => reintentarCarga('mascotas')} />
+          <EstadoRecurso cargando={cargando.consultas} error={erroresCarga.consultas} onReintentar={() => reintentarCarga('consultas')} />
+          <EstadoRecurso cargando={cargando.atenciones} error={erroresCarga.atenciones} onReintentar={() => reintentarCarga('atenciones')} />
+        </>}
         {/* TARJETAS DE RESUMEN (En todas las secciones) */}
-        <ResumenGeneral citasHoy={citasHoy} solicitudes={solicitudes} urgenciasPend={urgenciasPend} mascotas={mascotas} />
+        <ResumenGeneral totalCitas={citas.length} citasHoy={citasHoy} solicitudes={solicitudes} urgenciasPend={urgenciasPend} mascotas={mascotas} />
 
         {/* ============ DASHBOARD ============ */}
         {seccionActiva === 'dashboard' && (
@@ -644,6 +782,7 @@ export const VetDashboard = () => {
             <Col lg={8}>
               <Card className="border-0 shadow-sm rounded-4 p-4 bg-white mb-4">
                 <h5 className="fw-bold text-dark mb-3" style={{ fontSize: '1.1rem' }}>📋 Citas del día</h5>
+                <EstadoRecurso cargando={cargando.citas} error={erroresCarga.citas} onReintentar={() => reintentarCarga('citas')} />
                 <Table responsive hover className="align-middle mb-0">
                   <thead className="table-light"><tr className="text-secondary small"><th>Hora</th><th>Paciente</th><th>Motivo</th><th>Dueño</th><th>Estado</th><th>Acción</th></tr></thead>
                   <tbody>
@@ -658,9 +797,10 @@ export const VetDashboard = () => {
                           <td className="small text-secondary">{m.tutor}</td>
                           <td><Badge bg={colorEstado[c.estado]} text={c.estado === 'Pendiente' ? 'dark' : undefined} className="rounded-pill">{c.estado}</Badge></td>
                           <td>
-                            {c.estado === 'Pendiente' && <Button size="sm" variant="warning" className="rounded-pill px-3 fw-bold" onClick={() => setSeccionActiva('agenda')}>Revisar</Button>}
-                            {c.estado === 'Confirmada' && <Button size="sm" className="rounded-pill px-3 fw-bold border-0" style={{ backgroundColor: '#0288d1' }} onClick={() => { setFormConsulta({ ...CONSULTA_VACIA }); setModal({ tipo: 'finalizar', cita: c }); }}>Registrar consulta</Button>}
-                            {c.estado === 'Completada' && <Button size="sm" variant="outline-primary" className="rounded-pill px-3 fw-bold" onClick={() => { setBusquedaHist(m.nombre); setSeccionActiva('historial'); }}>Ver historial</Button>}
+                            {['Pendiente', 'Confirmada'].includes(c.estado) && <Button size="sm" variant="info" className="rounded-pill px-3 fw-bold text-white" disabled={actualizandoCita[c.id]} onClick={() => cambiarEstadoCita(c, 'LLEGO')}>Marcar llegada</Button>}
+                            {c.estado === 'Llegó' && <Button size="sm" variant="primary" className="rounded-pill px-3 fw-bold" disabled={actualizandoCita[c.id]} onClick={() => cambiarEstadoCita(c, 'EN_ATENCION')}>Iniciar atención</Button>}
+                            {c.estado === 'En atención' && <Button size="sm" className="rounded-pill px-3 fw-bold border-0" style={{ backgroundColor: '#0288d1' }} onClick={() => { setFormConsulta({ ...CONSULTA_VACIA }); setModal({ tipo: 'finalizar', cita: c }); }}>Registrar consulta</Button>}
+                            {c.estado === 'Atendida' && <Button size="sm" variant="outline-primary" className="rounded-pill px-3 fw-bold" onClick={() => { setBusquedaHist(m.nombre); setSeccionActiva('historial'); }}>Ver historial</Button>}
                           </td>
                         </tr>
                       );
@@ -670,6 +810,7 @@ export const VetDashboard = () => {
               </Card>
               <Card className="border-0 shadow-sm rounded-4 p-4 bg-white">
                 <h5 className="fw-bold text-dark mb-3" style={{ fontSize: '1.1rem' }}>🐾 Mis pacientes</h5>
+                <EstadoRecurso cargando={cargando.mascotas} error={erroresCarga.mascotas} onReintentar={() => reintentarCarga('mascotas')} />
                 <Form.Control type="text" placeholder="🔍 Buscar pacientes por nombre o dueño..." className="rounded-pill bg-light border-0 py-2 px-3 mb-3" value={busqueda} onChange={(e) => setBusqueda(e.target.value)} />
                 <Row className="g-2">
                   {mascotas.filter((m) => `${m.nombre} ${m.tutor}`.toLowerCase().includes(busqueda.toLowerCase())).map((m) => (
@@ -703,7 +844,7 @@ export const VetDashboard = () => {
                       </div>
                       <div className="small text-secondary d-flex flex-column gap-2 border-top pt-3">
                         <div>📅 {fmtFecha(proxima.fecha)} — {fmtHora(proxima.hora)}</div>
-                        <div>📍 Sede principal San Mateo</div>
+                        <div>📍 {proxima.sedeNombre}</div>
                         <div><Badge bg={colorMotivo[proxima.motivo] || 'secondary'} className="rounded-pill">{proxima.motivo}</Badge> <Badge bg={colorEstado[proxima.estado]} text={proxima.estado === 'Pendiente' ? 'dark' : undefined} className="rounded-pill">{proxima.estado}</Badge></div>
                       </div>
                     </>
@@ -714,7 +855,7 @@ export const VetDashboard = () => {
                 <h6 className="fw-bold text-dark mb-3">Mis atenciones</h6>
                 <div className="text-center py-2">
                   <div className="mx-auto rounded-circle border border-primary border-4 d-flex align-items-center justify-content-center flex-column" style={{ width: 90, height: 90, backgroundColor: '#f0f7ff' }}>
-                    <span className="fw-bold fs-4 text-primary">{consultas.length}</span><small className="text-muted" style={{ fontSize: 10 }}>Total</small>
+                    <span className="fw-bold fs-4 text-primary">{totalAtenciones}</span><small className="text-muted" style={{ fontSize: 10 }}>Total atendidas</small>
                   </div>
                   <div className="d-flex justify-content-center gap-3 mt-3 small" style={{ fontSize: 12 }}>
                     <span className="text-primary fw-bold">● Perros {perros} ({pct(perros)}%)</span>
@@ -738,15 +879,16 @@ export const VetDashboard = () => {
           <Card className="border-0 shadow-sm rounded-4 overflow-hidden bg-white">
             <div className="p-4" style={{ background: 'linear-gradient(120deg, #eff6ff, #ffffff)', borderBottom: '1px solid #e5edf7' }}>
               <div className="d-flex justify-content-between align-items-center flex-wrap gap-3">
-                <div><h4 className="fw-bold mb-1" style={{ color: '#173b70' }}>📅 Agenda médica</h4><p className="text-secondary small mb-0">Consulta tus citas y registra la atención de las citas confirmadas.</p></div>
+                <div><h4 className="fw-bold mb-1" style={{ color: '#173b70' }}>📅 Agenda médica</h4><p className="text-secondary small mb-0">Registra la llegada, inicia la atención y completa la consulta.</p></div>
               </div>
             </div>
             <Card.Body className="p-4">
+              <EstadoRecurso cargando={cargando.citas} error={erroresCarga.citas} onReintentar={() => reintentarCarga('citas')} />
               <Row className="g-2 mb-4">
                 <Col lg={7}><Form.Control type="search" placeholder="🔍 Buscar por mascota, tutor o motivo..." className="rounded-3 py-2" value={busquedaAgenda} onChange={(e) => setBusquedaAgenda(e.target.value)} /></Col>
                 <Col lg={3}>
                   <Form.Select className="rounded-3 py-2" value={filtroAgenda} onChange={(e) => setFiltroAgenda(e.target.value)}>
-                    {['Todas', 'Pendiente', 'Confirmada', 'Completada', 'No asistió', 'Cancelada'].map((e) => (<option key={e} value={e}>{e === 'Todas' ? 'Todos los estados' : e}</option>))}
+                    {['Todas', 'Pendiente', 'Confirmada', 'Llegó', 'En atención', 'Atendida', 'No asistió', 'Cancelada'].map((e) => (<option key={e} value={e}>{e === 'Todas' ? 'Todos los estados' : e}</option>))}
                   </Form.Select>
                 </Col>
                 <Col lg={2}><Button variant="outline-secondary" className="w-100 rounded-3 py-2" onClick={() => { setBusquedaAgenda(''); setFiltroAgenda('Todas'); }}>Limpiar</Button></Col>
@@ -771,8 +913,11 @@ export const VetDashboard = () => {
                         <td><Badge bg={colorEstado[c.estado] || 'secondary'} text={c.estado === 'Pendiente' ? 'dark' : undefined} className="rounded-pill px-3 py-2">{c.estado}</Badge>{c.estado === 'Pendiente' && <div className="small text-muted mt-2">Confirmación a cargo de Recepción</div>}</td>
                         <td>
                           <div className="d-flex gap-1 flex-wrap">
-                            {c.estado === 'Confirmada' && <Button size="sm" variant="primary" className="rounded-pill px-3" onClick={() => { setFormConsulta({ ...CONSULTA_VACIA }); setModal({ tipo: 'finalizar', cita: c }); }}>Registrar consulta</Button>}
-                            {c.estado === 'Completada' && (<Button size="sm" variant="outline-primary" className="rounded-pill" onClick={() => { setBusquedaHist(m.nombre); setSeccionActiva('historial'); }}>Ver historial</Button>)}
+                            {c.estado === 'Confirmada' && <Button size="sm" variant="info" className="rounded-pill px-3 text-white" disabled={actualizandoCita[c.id]} onClick={() => cambiarEstadoCita(c, 'LLEGO')}>Marcar llegada</Button>}
+                            {c.estado === 'Llegó' && <Button size="sm" variant="primary" className="rounded-pill px-3" disabled={actualizandoCita[c.id]} onClick={() => cambiarEstadoCita(c, 'EN_ATENCION')}>Iniciar atención</Button>}
+                            {c.estado === 'En atención' && <Button size="sm" variant="success" className="rounded-pill px-3" onClick={() => { setFormConsulta({ ...CONSULTA_VACIA }); setModal({ tipo: 'finalizar', cita: c }); }}>Registrar consulta</Button>}
+                            {['Confirmada', 'Llegó'].includes(c.estado) && <Button size="sm" variant="outline-secondary" className="rounded-pill px-3" disabled={actualizandoCita[c.id] || !puedeMarcarInasistencia(c)} onClick={() => cambiarEstadoCita(c, 'NO_ASISTIO')} title="Disponible después de la hora de la cita">Inasistencia</Button>}
+                            {c.estado === 'Atendida' && (<Button size="sm" variant="outline-primary" className="rounded-pill" onClick={() => { setBusquedaHist(m.nombre); setSeccionActiva('historial'); }}>Ver historial</Button>)}
                             {['No asistió', 'Cancelada'].includes(c.estado) && (<span className="text-muted small">Sin acciones</span>)}
                           </div>
                         </td>
@@ -788,32 +933,33 @@ export const VetDashboard = () => {
         {/* ============ PACIENTES ============ */}
         {seccionActiva === 'pacientes' && (
           <Card className="border-0 shadow-sm rounded-4 p-4 bg-white">
+            <EstadoRecurso cargando={cargando.mascotas} error={erroresCarga.mascotas} onReintentar={() => reintentarCarga('mascotas')} />
             <div className="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
               <h4 className="fw-bold text-dark mb-0">🐾 Pacientes</h4>
               <Form.Check type="switch" id="solo-atendidos" label="Solo mascotas atendidas" checked={verSoloAtendidos} onChange={(e) => setVerSoloAtendidos(e.target.checked)} />
             </div>
             <Table responsive hover className="align-middle">
-              <thead className="table-light"><tr><th>Mascota</th><th>Especie / Raza</th><th>Edad · Sexo</th><th>Peso</th><th>Tutor</th><th>Vacunas</th><th>Alergias</th><th>Atenciones</th><th>Última visita</th><th></th></tr></thead>
+              <thead className="table-light"><tr><th>Mascota</th><th>Especie / Raza</th><th>Edad · Sexo</th><th>Peso</th><th>Tutor</th><th>Manejo especial</th><th>Atenciones</th><th>Última visita</th><th></th></tr></thead>
               <tbody>
                 {pacientesVista.map((p) => {
                   const hist = consultas.filter((c) => c.mascotaId === p.id).sort((a, b) => b.fecha.localeCompare(a.fecha));
+                  const consultasInternas = atencionesInternas.filter((atencion) => atencion.mascotaId === p.id);
                   const trat = tratamientos.filter((t) => t.mascotaId === p.id && t.estado === 'En curso').length;
                   return (
                     <tr key={p.id}>
                       <td className="fw-bold">{p.nombre}{trat > 0 && <Badge bg="info" className="ms-1 rounded-pill">💊 {trat}</Badge>}</td>
                       <td>{p.especie}<div className="small text-muted">{p.raza}</div></td>
-                      <td>{p.edad}<div className="small text-muted">{p.sexo} · Esterilizado: {p.esterilizado}</div></td>
+                      <td>{p.edad}<div className="small text-muted">{p.sexo}</div></td>
                       <td>{p.peso}</td>
                       <td>{p.tutor}<div className="small text-muted">{p.telefono}</div></td>
-                      <td><Badge bg={p.vacunas === 'Al día' ? 'success' : 'warning'} text={p.vacunas === 'Al día' ? undefined : 'dark'} className="rounded-pill">{p.vacunas}</Badge></td>
-                      <td className="small">{p.alergias}</td>
-                      <td><Badge bg="primary" pill>{hist.length}</Badge></td>
+                      <td className="small">{p.manejoEspecial}</td>
+                      <td><Badge bg="primary" pill>{hist.length + consultasInternas.length}</Badge></td>
                       <td className="small">{hist[0] ? fmtFecha(hist[0].fecha) : '—'}</td>
                       <td><Button variant="outline-primary" size="sm" className="rounded-pill" onClick={() => setModal({ tipo: 'expediente', mascota: p })}>Ver expediente</Button></td>
                     </tr>
                   );
                 })}
-                {pacientesVista.length === 0 && <tr><td colSpan={10} className="text-center text-muted py-4">Aún no has atendido mascotas.</td></tr>}
+                {pacientesVista.length === 0 && !cargando.mascotas && <tr><td colSpan={9} className="text-center text-muted py-4">{verSoloAtendidos ? 'Aún no has atendido mascotas.' : 'No hay mascotas asignadas a tu perfil.'}</td></tr>}
               </tbody>
             </Table>
           </Card>
@@ -822,11 +968,12 @@ export const VetDashboard = () => {
         {/* ============ HISTORIAL ============ */}
         {seccionActiva === 'historial' && (
           <Card className="border-0 shadow-sm rounded-4 p-4 bg-white">
+            <EstadoRecurso cargando={cargando.consultas} error={erroresCarga.consultas} onReintentar={() => reintentarCarga('consultas')} />
             <div className="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
               <h4 className="fw-bold text-dark mb-0">🩺 Expedientes e Historiales Clínicos</h4>
               <div className="d-flex gap-2">
                 <Form.Control size="sm" className="rounded-pill" placeholder="🔍 Mascota, tutor o diagnóstico" value={busquedaHist} onChange={(e) => setBusquedaHist(e.target.value)} />
-                <Button size="sm" variant="success" className="rounded-pill text-nowrap" disabled={!consultasFiltradas.length}>⬇ Exportar Excel/CSV</Button>
+                <Button size="sm" variant="success" className="rounded-pill text-nowrap" disabled={!consultasFiltradas.length} onClick={exportarHistorial}>⬇ Exportar CSV</Button>
               </div>
             </div>
             <Table responsive hover className="align-middle">
@@ -847,7 +994,7 @@ export const VetDashboard = () => {
                     </tr>
                   );
                 })}
-                {consultasFiltradas.length === 0 && <tr><td colSpan={8} className="text-center text-muted py-4">Sin registros clínicos.</td></tr>}
+                {consultasFiltradas.length === 0 && !cargando.consultas && <tr><td colSpan={8} className="text-center text-muted py-4">Sin registros clínicos.</td></tr>}
               </tbody>
             </Table>
           </Card>
@@ -856,6 +1003,7 @@ export const VetDashboard = () => {
         {/* ============ TRATAMIENTOS ============ */}
         {seccionActiva === 'tratamientos' && (
           <Card className="border-0 shadow-sm rounded-4 p-4 bg-white">
+            <EstadoRecurso cargando={cargando.tratamientos} error={erroresCarga.tratamientos} onReintentar={() => reintentarCarga('tratamientos')} />
             <div className="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
               <h4 className="fw-bold text-dark mb-0">💉 Control de Tratamientos y Medicación</h4>
               <Form.Select size="sm" className="rounded-pill w-auto" value={filtroTrat} onChange={(e) => setFiltroTrat(e.target.value)}>
@@ -893,7 +1041,41 @@ export const VetDashboard = () => {
                     </tr>
                   );
                 })}
-                {tratFiltrados.length === 0 && <tr><td colSpan={9} className="text-center text-muted py-4">Sin tratamientos activos.</td></tr>}
+                {tratFiltrados.length === 0 && !cargando.tratamientos && <tr><td colSpan={9} className="text-center text-muted py-4">Sin tratamientos activos.</td></tr>}
+              </tbody>
+            </Table>
+          </Card>
+        )}
+
+        {seccionActiva === 'atenciones' && (
+          <Card className="border-0 shadow-sm rounded-4 p-4 bg-white">
+            <div className="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+              <div>
+                <h4 className="fw-bold text-dark mb-1">📝 Atenciones internas asignadas</h4>
+                <p className="text-muted small mb-0">Consultas de pacientes sin cita o por urgencia que tienes asignadas.</p>
+              </div>
+              <Button variant="primary" className="rounded-pill" disabled={!mascotas.length} onClick={() => setModalAtencionInterna(true)}>Registrar atención</Button>
+            </div>
+            <EstadoRecurso cargando={cargando.atenciones} error={erroresCarga.atenciones} onReintentar={() => reintentarCarga('atenciones')} />
+            <Table responsive hover className="align-middle">
+              <thead className="table-light"><tr><th>Fecha</th><th>Mascota</th><th>Motivo</th><th>Diagnóstico / notas</th><th>Costo</th><th>Estado</th><th>Acción</th></tr></thead>
+              <tbody>
+                {atencionesInternas.map((atencion) => {
+                  const estadoSiguiente = { PENDIENTE: 'EN_ATENCION', EN_ATENCION: 'ATENDIDA' }[atencion.estado];
+                  const textoAccion = { PENDIENTE: 'Iniciar atención', EN_ATENCION: 'Completar atención' }[atencion.estado];
+                  return (
+                    <tr key={atencion.id}>
+                      <td className="small">{atencion.createdAt ? fmtFecha(fmtISO(new Date(atencion.createdAt))) : '—'}</td>
+                      <td className="fw-semibold">{atencion.mascotaNombre}<div className="small text-muted">{atencion.dueno}</div></td>
+                      <td>{atencion.motivo}</td>
+                      <td className="small">{atencion.diagnostico || '—'}{atencion.notas && <div className="text-muted">{atencion.notas}</div>}</td>
+                      <td>{Number(atencion.costo || 0).toLocaleString('es-CO', { style: 'currency', currency: 'COP' })}</td>
+                      <td><Badge bg={atencion.estado === 'ATENDIDA' ? 'success' : atencion.estado === 'CANCELADA' ? 'secondary' : 'warning'} text={atencion.estado === 'PENDIENTE' ? 'dark' : undefined}>{atencion.estadoEtiqueta}</Badge></td>
+                      <td>{estadoSiguiente && <Button size="sm" variant="outline-primary" className="rounded-pill" disabled={actualizandoAtencion[atencion.id]} onClick={() => cambiarEstadoAtencion(atencion, estadoSiguiente)}>{textoAccion}</Button>}</td>
+                    </tr>
+                  );
+                })}
+                {atencionesInternas.length === 0 && !cargando.atenciones && <tr><td colSpan={7} className="text-center text-muted py-4">No tienes atenciones internas asignadas.</td></tr>}
               </tbody>
             </Table>
           </Card>
@@ -905,53 +1087,54 @@ export const VetDashboard = () => {
             <Col lg={7}>
               <Card className="border-0 shadow-sm rounded-4 p-4 bg-white mb-4">
                 <h4 className="fw-bold text-dark mb-3">⚙️ Horario semanal</h4>
-                {errorDisponibilidad && <Alert variant="warning">{errorDisponibilidad}</Alert>}
+                {errorDisponibilidad && <Alert variant="danger" className="d-flex justify-content-between align-items-center flex-wrap gap-2"><span>{errorDisponibilidad}</span><Button variant="outline-danger" size="sm" onClick={cargarDisponibilidad}>Reintentar</Button></Alert>}
+                {cargandoDisponibilidad && <div className="text-muted small py-2"><span className="spinner-border spinner-border-sm me-2" role="status" />Cargando disponibilidad...</div>}
                 <Table size="sm" className="align-middle">
                   <thead><tr><th>Día</th><th>Atiende</th><th>Desde</th><th>Hasta</th></tr></thead>
                   <tbody>
                     {[1, 2, 3, 4, 5, 6, 0].map((i) => (
                       <tr key={i}>
                         <td className="fw-bold">{DIAS[i]}</td>
-                        <td><Form.Check type="switch" checked={horario[i]?.activo} onChange={(e) => setHorario({ ...horario, [i]: { ...horario[i], activo: e.target.checked } })} /></td>
-                        <td><Form.Control type="time" size="sm" disabled={!horario[i]?.activo} value={horario[i]?.inicio || '08:00'} onChange={(e) => setHorario({ ...horario, [i]: { ...horario[i], inicio: e.target.value } })} /></td>
-                        <td><Form.Control type="time" size="sm" disabled={!horario[i]?.activo} value={horario[i]?.fin || '17:00'} onChange={(e) => setHorario({ ...horario, [i]: { ...horario[i], fin: e.target.value } })} /></td>
+                        <td><Form.Check type="switch" checked={Boolean(horario[i]?.activo)} disabled={cargandoDisponibilidad || Boolean(errorDisponibilidad)} onChange={(e) => setHorario({ ...horario, [i]: { ...horario[i], activo: e.target.checked } })} /></td>
+                        <td><Form.Control type="time" size="sm" disabled={!horario[i]?.activo || cargandoDisponibilidad} value={horario[i]?.inicio || ''} onChange={(e) => setHorario({ ...horario, [i]: { ...horario[i], inicio: e.target.value } })} /></td>
+                        <td><Form.Control type="time" size="sm" disabled={!horario[i]?.activo || cargandoDisponibilidad} value={horario[i]?.fin || ''} onChange={(e) => setHorario({ ...horario, [i]: { ...horario[i], fin: e.target.value } })} /></td>
                       </tr>
                     ))}
                   </tbody>
                 </Table>
                 <Row className="g-3">
-                  <Col md={6}><Form.Label className="fw-bold small">Descanso / almuerzo</Form.Label><div className="d-flex gap-2"><Form.Control type="time" size="sm" value={almuerzo.inicio} onChange={(e) => setAlmuerzo({ ...almuerzo, inicio: e.target.value })} /><Form.Control type="time" size="sm" value={almuerzo.fin} onChange={(e) => setAlmuerzo({ ...almuerzo, fin: e.target.value })} /></div></Col>
-                  <Col md={6}><Form.Label className="fw-bold small">Duración de cada cita</Form.Label><Form.Select size="sm" value={duracion} onChange={(e) => setDuracion(Number(e.target.value))}>{[20, 30, 45, 60].map((d) => <option key={d} value={d}>{d} minutos</option>)}</Form.Select></Col>
+                  <Col md={6}><Form.Label className="fw-bold small">Descanso / almuerzo</Form.Label><div className="d-flex gap-2"><Form.Control type="time" size="sm" disabled={cargandoDisponibilidad || Boolean(errorDisponibilidad)} value={almuerzo.inicio} onChange={(e) => setAlmuerzo({ ...almuerzo, inicio: e.target.value })} /><Form.Control type="time" size="sm" disabled={cargandoDisponibilidad || Boolean(errorDisponibilidad)} value={almuerzo.fin} onChange={(e) => setAlmuerzo({ ...almuerzo, fin: e.target.value })} /></div></Col>
+                  <Col md={6}><Form.Label className="fw-bold small">Duración de cada cita</Form.Label><Form.Select size="sm" disabled={cargandoDisponibilidad || Boolean(errorDisponibilidad)} value={duracion} onChange={(e) => setDuracion(Number(e.target.value))}>{[20, 30, 45, 60].map((d) => <option key={d} value={d}>{d} minutos</option>)}</Form.Select></Col>
                 </Row>
-                <Button className="rounded-pill px-4 fw-bold border-0 mt-3" style={{ backgroundColor: '#0288d1' }} onClick={guardarDisponibilidad}>Guardar cambios</Button>
+                <Button className="rounded-pill px-4 fw-bold border-0 mt-3" style={{ backgroundColor: '#0288d1' }} onClick={guardarDisponibilidad} disabled={cargandoDisponibilidad || guardandoDisponibilidad || Boolean(errorDisponibilidad)}>{guardandoDisponibilidad ? 'Guardando...' : 'Guardar cambios'}</Button>
               </Card>
             </Col>
             <Col lg={5}>
               <Card className="border-0 shadow-sm rounded-4 p-4 bg-white mb-4">
                 <h5 className="fw-bold mb-3">Estado actual</h5>
-                <Form.Select className="rounded-pill mb-3" value={estadoVet} onChange={(e) => setEstadoVet(e.target.value)}>
+                <Form.Select className="rounded-pill mb-3" disabled={cargandoDisponibilidad || Boolean(errorDisponibilidad)} value={estadoVet} onChange={(e) => setEstadoVet(e.target.value)}>
                   <option value="disponible">🟢 Disponible para consultas</option>
                   <option value="cirugia">🔴 En cirugía / quirófano</option>
                   <option value="descanso">🟡 En turno de descanso</option>
                 </Form.Select>
-                <Form.Check type="switch" id="urg" label="Aceptar urgencias fuera de agenda" checked={aceptaUrgencias} onChange={(e) => setAceptaUrgencias(e.target.checked)} />
+                <Form.Check type="switch" id="urg" label="Aceptar urgencias fuera de agenda" checked={aceptaUrgencias} disabled={cargandoDisponibilidad || Boolean(errorDisponibilidad)} onChange={(e) => setAceptaUrgencias(e.target.checked)} />
               </Card>
               <Card className="border-0 shadow-sm rounded-4 p-4 bg-white">
                 <h5 className="fw-bold mb-3">Bloqueos y ausencias</h5>
                 {bloqueos.map((b) => (
                   <div key={b.id} className="d-flex justify-content-between align-items-center border rounded-3 p-2 mb-2 small">
                     <div><b>{fmtFecha(b.fecha)}</b> · {fmtHora(b.inicio)}–{fmtHora(b.fin)}<div className="text-muted">{b.motivo || 'No disponible'}</div></div>
-                    <Button size="sm" variant="outline-danger" className="rounded-pill" onClick={() => setBloqueos((p) => p.filter((x) => x.id !== b.id))}>✕</Button>
+                    <Button size="sm" variant="outline-danger" className="rounded-pill" disabled={cargandoDisponibilidad || Boolean(errorDisponibilidad)} onClick={() => setBloqueos((p) => p.filter((x) => x.id !== b.id))}>✕</Button>
                   </div>
                 ))}
                 <div className="d-flex flex-column gap-2 mt-2">
-                  <Form.Control type="date" size="sm" value={nuevoBloqueo.fecha} onChange={(e) => setNuevoBloqueo({ ...nuevoBloqueo, fecha: e.target.value })} />
+                  <Form.Control type="date" size="sm" disabled={cargandoDisponibilidad || Boolean(errorDisponibilidad)} value={nuevoBloqueo.fecha} onChange={(e) => setNuevoBloqueo({ ...nuevoBloqueo, fecha: e.target.value })} />
                   <div className="d-flex gap-2">
-                    <Form.Control type="time" size="sm" value={nuevoBloqueo.inicio} onChange={(e) => setNuevoBloqueo({ ...nuevoBloqueo, inicio: e.target.value })} />
-                    <Form.Control type="time" size="sm" value={nuevoBloqueo.fin} onChange={(e) => setNuevoBloqueo({ ...nuevoBloqueo, fin: e.target.value })} />
+                    <Form.Control type="time" size="sm" disabled={cargandoDisponibilidad || Boolean(errorDisponibilidad)} value={nuevoBloqueo.inicio} onChange={(e) => setNuevoBloqueo({ ...nuevoBloqueo, inicio: e.target.value })} />
+                    <Form.Control type="time" size="sm" disabled={cargandoDisponibilidad || Boolean(errorDisponibilidad)} value={nuevoBloqueo.fin} onChange={(e) => setNuevoBloqueo({ ...nuevoBloqueo, fin: e.target.value })} />
                   </div>
-                  <Form.Control size="sm" placeholder="Motivo (vacaciones, cirugía, capacitación...)" value={nuevoBloqueo.motivo} onChange={(e) => setNuevoBloqueo({ ...nuevoBloqueo, motivo: e.target.value })} />
-                  <Button size="sm" variant="outline-primary" className="rounded-pill" onClick={() => { if (aMin(nuevoBloqueo.fin) <= aMin(nuevoBloqueo.inicio)) { mostrarNotificacion('error', 'La hora final debe ser mayor que la inicial.'); return; } setBloqueos((p) => [...p, { ...nuevoBloqueo, id: Date.now() }]); mostrarNotificacion('success', 'Bloqueo agregado.'); }}>+ Agregar bloqueo</Button>
+                  <Form.Control size="sm" disabled={cargandoDisponibilidad || Boolean(errorDisponibilidad)} placeholder="Motivo (vacaciones, cirugía, capacitación...)" value={nuevoBloqueo.motivo} onChange={(e) => setNuevoBloqueo({ ...nuevoBloqueo, motivo: e.target.value })} />
+                  <Button size="sm" variant="outline-primary" className="rounded-pill" disabled={cargandoDisponibilidad || Boolean(errorDisponibilidad)} onClick={() => { if (!nuevoBloqueo.fecha || !nuevoBloqueo.inicio || !nuevoBloqueo.fin || aMin(nuevoBloqueo.fin) <= aMin(nuevoBloqueo.inicio)) { mostrarNotificacion('error', 'Ingresa una fecha y un rango de horas válido.'); return; } setBloqueos((p) => [...p, { ...nuevoBloqueo, id: Date.now() }]); mostrarNotificacion('success', 'Bloqueo agregado.'); }}>+ Agregar bloqueo</Button>
                 </div>
               </Card>
             </Col>
@@ -960,6 +1143,41 @@ export const VetDashboard = () => {
       </div>
 
       {/* ===================== MODALES ===================== */}
+      <Modal show={modalAtencionInterna} onHide={() => setModalAtencionInterna(false)} centered>
+        <Form onSubmit={guardarAtencionInterna}>
+          <Modal.Header closeButton><Modal.Title>Registrar atención interna</Modal.Title></Modal.Header>
+          <Modal.Body>
+            <Form.Group className="mb-3">
+              <Form.Label>Mascota asignada *</Form.Label>
+              <Form.Select required value={formAtencionInterna.mascota} onChange={(e) => setFormAtencionInterna({ ...formAtencionInterna, mascota: e.target.value })}>
+                <option value="">Selecciona una mascota</option>
+                {mascotas.map((mascota) => <option key={mascota.id} value={mascota.id}>{mascota.nombre} — {mascota.tutor}</option>)}
+              </Form.Select>
+            </Form.Group>
+            <Form.Group className="mb-3">
+              <Form.Label>Motivo *</Form.Label>
+              <Form.Control required maxLength={500} value={formAtencionInterna.motivo} onChange={(e) => setFormAtencionInterna({ ...formAtencionInterna, motivo: e.target.value })} />
+            </Form.Group>
+            <Form.Group className="mb-3">
+              <Form.Label>Diagnóstico</Form.Label>
+              <Form.Control as="textarea" rows={2} maxLength={3000} value={formAtencionInterna.diagnostico} onChange={(e) => setFormAtencionInterna({ ...formAtencionInterna, diagnostico: e.target.value })} />
+            </Form.Group>
+            <Form.Group className="mb-3">
+              <Form.Label>Notas</Form.Label>
+              <Form.Control as="textarea" rows={2} maxLength={3000} value={formAtencionInterna.notas} onChange={(e) => setFormAtencionInterna({ ...formAtencionInterna, notas: e.target.value })} />
+            </Form.Group>
+            <Form.Group>
+              <Form.Label>Costo (COP) *</Form.Label>
+              <Form.Control required type="number" min="0" step="0.01" value={formAtencionInterna.costo} onChange={(e) => setFormAtencionInterna({ ...formAtencionInterna, costo: e.target.value })} />
+            </Form.Group>
+          </Modal.Body>
+          <Modal.Footer>
+            <Button variant="outline-secondary" type="button" onClick={() => setModalAtencionInterna(false)}>Cancelar</Button>
+            <Button variant="primary" type="submit" disabled={guardandoAtencionInterna}>{guardandoAtencionInterna ? 'Guardando...' : 'Guardar atención'}</Button>
+          </Modal.Footer>
+        </Form>
+      </Modal>
+
       <Modal show={modal?.tipo === 'finalizar'} onHide={() => setModal(null)} centered size="lg" scrollable>
         <Modal.Header closeButton><Modal.Title>Finalizar consulta — {modal?.cita && mascotaDe(modal.cita.mascotaId).nombre}</Modal.Title></Modal.Header>
         <Modal.Body>
@@ -1013,9 +1231,8 @@ export const VetDashboard = () => {
             return (<>
               <Row className="small g-2 mb-3">
                 <Col md={4}><b>Especie:</b> {p.especie}</Col><Col md={4}><b>Raza:</b> {p.raza}</Col><Col md={4}><b>Edad:</b> {p.edad}</Col>
-                <Col md={4}><b>Sexo:</b> {p.sexo}</Col><Col md={4}><b>Peso:</b> {p.peso}</Col><Col md={4}><b>Esterilizado:</b> {p.esterilizado}</Col>
-                <Col md={4}><b>Tutor:</b> {p.tutor}</Col><Col md={4}><b>Teléfono:</b> {p.telefono}</Col><Col md={4}><b>Vacunas:</b> {p.vacunas}</Col>
-                <Col md={12}><b>Alergias:</b> {p.alergias}</Col>
+                <Col md={4}><b>Sexo:</b> {p.sexo}</Col><Col md={4}><b>Peso:</b> {p.peso}</Col><Col md={4}><b>Manejo especial:</b> {p.manejoEspecial}</Col>
+                <Col md={6}><b>Tutor:</b> {p.tutor}</Col><Col md={6}><b>Teléfono:</b> {p.telefono}</Col>
               </Row>
               <h6 className="fw-bold mt-3">Consultas ({hist.length})</h6>
               {hist.map((h) => <div key={h.id} className="small border-bottom py-2">{fmtFecha(h.fecha)} — <b>{h.motivo}</b>: {h.diagnostico}</div>)}
